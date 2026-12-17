@@ -1,0 +1,24 @@
+[
+  {
+    "number": "2339",
+    "street": "IGNACIO GARCIA SILVA",
+    "city": null,
+    "admin": [
+      "METROPOLITANA DE SANTIAGO",
+      "MAIPÚ"
+    ],
+    "lng": -70.790484,
+    "lat": -33.52721
+  },
+  {
+    "number": "1481",
+    "street": "EGAÑA",
+    "city": null,
+    "admin": [
+      "METROPOLITANA DE SANTIAGO",
+      "PEÑALOLÉN"
+    ],
+    "lng": -70.57431,
+    "lat": -33.466925
+  }
+]

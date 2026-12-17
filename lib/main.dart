@@ -3,8 +3,10 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
+import 'package:flutter/services.dart';
 
 void main() {
   runApp(const DisponibilidadGuardiasApp());
@@ -34,22 +36,25 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   static const String _mapTilerKey = '3PoaU95tAoURz7AH7a8W';
   static const LatLng _centroInicial = LatLng(-33.5106, -70.7573);
 
-  final MapController _mapController = MapController();
+  late final AnimatedMapController _animatedMapController;
   final TextEditingController _busquedaController = TextEditingController();
   final FocusNode _focusBusqueda = FocusNode();
   final http.Client _httpClient = http.Client();
 
   final Map<String, String> _mapasDisponibles = {
-    'Streets v2 (Google)': 'streets-v2',
-    'Bright v2 (Uber)': 'bright-v2',
-    'Dataviz (Limpio)': 'dataviz-light',
-    'Dark (Nocturno)': 'streets-v2-dark',
+    'Google': 'streets-v2',
+    'Uber Moderno': 'bright-v2',
+    'Minimalista Uber': 'dataviz-light',
+    'Nocturno': 'streets-v2-dark',
   };
 
   late String _nombreEstiloActual;
   Timer? _debounce;
   List<Map<String, dynamic>> _resultadosBusqueda = [];
   bool _buscando = false;
+  bool _busquedaRealizada = false;
+  String _fuenteBusqueda = 'Photon (actual)';
+  List<Map<String, dynamic>>? _muestraOverture;
   LatLng? _destinoBuscado;
   String? _nombreDestinoBuscado;
   int _solicitudBusqueda = 0;
@@ -58,6 +63,12 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   void initState() {
     super.initState();
     _nombreEstiloActual = _mapasDisponibles.keys.first;
+    _animatedMapController = AnimatedMapController(
+      vsync: this,
+      duration: const Duration(milliseconds: 650),
+      curve: Curves.easeOutCubic,
+      cancelPreviousAnimations: true,
+    );
   }
 
   @override
@@ -66,7 +77,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     _httpClient.close();
     _busquedaController.dispose();
     _focusBusqueda.dispose();
-    _mapController.dispose();
+    _animatedMapController.dispose();
     super.dispose();
   }
 
@@ -80,41 +91,13 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   }
 
   void _moverCamaraFluida(LatLng destino, double zoomObjetivo) {
-    final latTween = Tween<double>(
-      begin: _mapController.camera.center.latitude,
-      end: destino.latitude,
+    _animatedMapController.animateTo(
+      dest: destino,
+      zoom: zoomObjetivo,
+      duration: const Duration(milliseconds: 650),
+      curve: Curves.easeOutCubic,
+      cancelPreviousAnimations: true,
     );
-    final lngTween = Tween<double>(
-      begin: _mapController.camera.center.longitude,
-      end: destino.longitude,
-    );
-    final zoomTween = Tween<double>(
-      begin: _mapController.camera.zoom,
-      end: zoomObjetivo,
-    );
-    final controller = AnimationController(
-      duration: const Duration(milliseconds: 1100),
-      vsync: this,
-    );
-    final animation = CurvedAnimation(
-      parent: controller,
-      curve: Curves.easeInOutCubic,
-    );
-
-    controller.addListener(() {
-      _mapController.move(
-        LatLng(latTween.evaluate(animation), lngTween.evaluate(animation)),
-        zoomTween.evaluate(animation),
-      );
-    });
-    animation.addStatusListener((status) {
-      if (status == AnimationStatus.completed ||
-          status == AnimationStatus.dismissed) {
-        animation.dispose();
-        controller.dispose();
-      }
-    });
-    controller.forward();
   }
 
   void _alEscribirBusqueda(String texto) {
@@ -122,7 +105,8 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     _solicitudBusqueda++;
 
     final consulta = texto.trim();
-    if (consulta.length < 3) {
+    _busquedaRealizada = false;
+    if (consulta.length < 2) {
       setState(() {
         _resultadosBusqueda = [];
         _buscando = false;
@@ -131,32 +115,125 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     }
 
     _debounce = Timer(const Duration(milliseconds: 450), () {
-      _buscarDireccionMapTiler(consulta);
+      if (_fuenteBusqueda == 'Overture (muestra local)') {
+        _buscarEnMuestraOverture(consulta);
+      } else {
+        _buscarConPhoton(consulta);
+      }
     });
   }
 
-  Future<void> _buscarDireccionMapTiler(String consulta) async {
+  Future<void> _buscarEnMuestraOverture(String consulta) async {
+    final solicitudActual = ++_solicitudBusqueda;
+    setState(() {
+      _buscando = true;
+      _busquedaRealizada = false;
+    });
+
+    try {
+      _muestraOverture ??=
+          ((jsonDecode(
+                    await rootBundle.loadString(
+                      'assets/overture_test_addresses.json',
+                    ),
+                  )
+                  as List<dynamic>))
+              .whereType<Map<String, dynamic>>()
+              .toList();
+      if (!mounted || solicitudActual != _solicitudBusqueda) return;
+
+      final palabras = _normalizarTexto(consulta)
+          .split(' ')
+          .where(
+            (palabra) =>
+                palabra.isNotEmpty && palabra != 'av' && palabra != 'avenida',
+          )
+          .toSet();
+      final resultados = _muestraOverture!
+          .where((direccion) {
+            final texto = _normalizarTexto(
+              [
+                direccion['number'],
+                direccion['street'],
+                direccion['city'],
+                ...(direccion['admin'] as List<dynamic>? ?? []),
+                'Chile',
+              ].whereType<Object>().join(' '),
+            );
+            return palabras.isNotEmpty && palabras.every(texto.contains);
+          })
+          .map((direccion) {
+            final niveles = direccion['admin'] as List<dynamic>? ?? [];
+            final comuna = niveles.isEmpty ? null : niveles.last;
+            final nombre = [
+              '${direccion['street']} ${direccion['number']}',
+              if (comuna != null) comuna,
+              'Chile',
+            ].join(', ');
+            return <String, dynamic>{
+              'nombre': nombre,
+              'lat': (direccion['lat'] as num).toDouble(),
+              'lng': (direccion['lng'] as num).toDouble(),
+            };
+          })
+          .toList();
+
+      setState(() {
+        _resultadosBusqueda = resultados;
+        _busquedaRealizada = true;
+      });
+    } catch (_) {
+      if (mounted && solicitudActual == _solicitudBusqueda) {
+        setState(() {
+          _resultadosBusqueda = [];
+          _busquedaRealizada = true;
+        });
+      }
+    } finally {
+      if (mounted && solicitudActual == _solicitudBusqueda) {
+        setState(() => _buscando = false);
+      }
+    }
+  }
+
+  String _normalizarTexto(String texto) {
+    const equivalencias = {
+      'á': 'a',
+      'é': 'e',
+      'í': 'i',
+      'ó': 'o',
+      'ú': 'u',
+      'ü': 'u',
+      'ñ': 'n',
+    };
+    var normalizado = texto.toLowerCase();
+    equivalencias.forEach((original, reemplazo) {
+      normalizado = normalizado.replaceAll(original, reemplazo);
+    });
+    return normalizado
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  Future<void> _buscarConPhoton(String consulta) async {
     final solicitudActual = ++_solicitudBusqueda;
     if (!mounted) return;
     setState(() => _buscando = true);
 
     try {
-      final uri = Uri.https(
-        'api.maptiler.com',
-        '/geocoding/${Uri.encodeComponent(consulta)}.json',
-        {
-          'key': _mapTilerKey,
-          'country': 'cl',
-          'language': 'es',
-          'proximity': '-70.6483,-33.4569',
-          'limit': '5',
-        },
-      );
+      final uri = Uri.https('photon.komoot.io', '/api/', {
+        'q': consulta,
+        'limit': '10',
+      });
       final respuesta = await _httpClient.get(uri);
       if (!mounted || solicitudActual != _solicitudBusqueda) return;
 
       if (respuesta.statusCode != 200) {
-        setState(() => _resultadosBusqueda = []);
+        setState(() {
+          _resultadosBusqueda = [];
+          _busquedaRealizada = true;
+        });
         return;
       }
 
@@ -174,18 +251,50 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
         final latitud = coordenadas[1];
         if (longitud is! num || latitud is! num) continue;
 
+        final properties = feature['properties'];
+        if (properties is! Map<String, dynamic>) continue;
+        final partes = <String>[];
+        final numero = properties['housenumber']?.toString();
+        final calle = properties['street']?.toString();
+        final nombreLugar = properties['name']?.toString();
+        if (numero != null && numero.isNotEmpty) partes.add(numero);
+        if (calle != null && calle.isNotEmpty) {
+          partes.add(calle);
+        } else if (nombreLugar != null && nombreLugar.isNotEmpty) {
+          partes.add(nombreLugar);
+        }
+        for (final clave in [
+          'district',
+          'city',
+          'county',
+          'state',
+          'country',
+        ]) {
+          final valor = properties[clave]?.toString();
+          if (valor != null && valor.isNotEmpty && !partes.contains(valor)) {
+            partes.add(valor);
+          }
+        }
+        final nombre = partes.isEmpty
+            ? properties['label']?.toString() ?? consulta
+            : partes.join(', ');
         resultados.add({
-          'nombre':
-              feature['place_name_es'] ?? feature['place_name'] ?? 'Dirección',
+          'nombre': nombre,
           'lat': latitud.toDouble(),
           'lng': longitud.toDouble(),
         });
       }
 
-      setState(() => _resultadosBusqueda = resultados);
+      setState(() {
+        _resultadosBusqueda = resultados;
+        _busquedaRealizada = true;
+      });
     } catch (_) {
       if (mounted && solicitudActual == _solicitudBusqueda) {
-        setState(() => _resultadosBusqueda = []);
+        setState(() {
+          _resultadosBusqueda = [];
+          _busquedaRealizada = true;
+        });
       }
     } finally {
       if (mounted && solicitudActual == _solicitudBusqueda) {
@@ -196,6 +305,8 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
 
   void _seleccionarDireccion(Map<String, dynamic> lugar) {
     final nuevoPunto = LatLng(lugar['lat'] as double, lugar['lng'] as double);
+    _debounce?.cancel();
+    _solicitudBusqueda++;
     _focusBusqueda.unfocus();
 
     setState(() {
@@ -203,6 +314,8 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
       _nombreDestinoBuscado = lugar['nombre'] as String;
       _busquedaController.text = _nombreDestinoBuscado!;
       _resultadosBusqueda = [];
+      _buscando = false;
+      _busquedaRealizada = false;
     });
     _moverCamaraFluida(nuevoPunto, 17.0);
   }
@@ -214,6 +327,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     setState(() {
       _resultadosBusqueda = [];
       _buscando = false;
+      _busquedaRealizada = false;
       _destinoBuscado = null;
       _nombreDestinoBuscado = null;
     });
@@ -228,7 +342,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
       body: Stack(
         children: [
           FlutterMap(
-            mapController: _mapController,
+            mapController: _animatedMapController.mapController,
             options: MapOptions(
               initialCenter: _centroInicial,
               initialZoom: 15.5,
@@ -398,6 +512,56 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                             ),
                           ],
                         ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 0, 10, 4),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.storage_outlined,
+                                size: 16,
+                                color: Colors.black54,
+                              ),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'Fuente',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.black54,
+                                ),
+                              ),
+                              const Spacer(),
+                              DropdownButton<String>(
+                                value: _fuenteBusqueda,
+                                underline: const SizedBox(),
+                                isDense: true,
+                                onChanged: (nuevaFuente) {
+                                  if (nuevaFuente == null) return;
+                                  setState(() {
+                                    _fuenteBusqueda = nuevaFuente;
+                                    _resultadosBusqueda = [];
+                                    _busquedaRealizada = false;
+                                  });
+                                  if (_busquedaController.text.trim().length >=
+                                      2) {
+                                    _alEscribirBusqueda(
+                                      _busquedaController.text,
+                                    );
+                                  }
+                                },
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'Photon (actual)',
+                                    child: Text('Photon (actual)'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'Overture (muestra local)',
+                                    child: Text('Overture (muestra local)'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
                         if (_resultadosBusqueda.isNotEmpty) ...[
                           const Divider(height: 1),
                           ListView.separated(
@@ -423,6 +587,39 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                                 onTap: () => _seleccionarDireccion(lugar),
                               );
                             },
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                _fuenteBusqueda == 'Photon (actual)'
+                                    ? 'Búsqueda: © OpenStreetMap contributors'
+                                    : 'Muestra: Overture Maps · INE Chile (CC BY 4.0)',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: Colors.black54,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (_busquedaRealizada &&
+                            !_buscando &&
+                            _busquedaController.text.trim().length >= 2 &&
+                            _resultadosBusqueda.isEmpty) ...[
+                          const Divider(height: 1),
+                          Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(
+                              _fuenteBusqueda == 'Overture (muestra local)'
+                                  ? 'La prueba local contiene solo dos direcciones. Prueba “Ignacio García Silva 2339” o “Av. Egaña 1481”.'
+                                  : 'No encontramos coincidencias. Prueba con el nombre de la calle, número y comuna.',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: Colors.black54,
+                              ),
+                            ),
                           ),
                         ],
                       ],
