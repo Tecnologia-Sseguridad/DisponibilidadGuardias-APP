@@ -1,50 +1,50 @@
-﻿# Disponibilidad de Guardias — objetivo y estado
+# Disponibilidad de Guardias: objetivo y estado actual
 
-## Qué se busca construir
+## Objetivo
 
-Una app para consultar instalaciones y guardias disponibles. Al elegir una instalación, el mapa debería centrarse en ella y mostrar los guardias disponibles que estén dentro de un radio configurable.
+Consultar instalaciones y encontrar colaboradores cercanos dentro de un radio configurable. La instalación se selecciona desde el buscador y el mapa muestra sus coordenadas, el radio y los colaboradores que tienen coordenadas válidas dentro de ese radio.
 
-La información de partida disponible puede ser una dirección escrita. La idea es convertir cada dirección a coordenadas una sola vez, guardar latitud y longitud junto al registro y reutilizar esas coordenadas para mostrar puntos y calcular distancias. Así, abrir una instalación no necesita geocodificar su dirección cada vez.
+## Datos preparados
 
-## Qué tiene hoy el prototipo
+- `Instalaciones_Ordenados.xlsx`: 111 instalaciones con coordenadas utilizables.
+- `Colaboradores_Ordenados.xlsx`: maestro ordenado con datos personales, domicilio, comuna, instalación, cargo y jornada.
+- `Colaboradores_Pendientes_Coordenadas.xlsx`: 787 colaboradores que todavía no están asociados a coordenadas válidas.
+- `Prueba_Cercania_Coordenadas.xlsx`: resultado de la prueba de distancias entre colaboradores e instalaciones.
+- `assets/geo_prueba.json`: datos locales usados por Flutter, con 111 instalaciones y 309 colaboradores ubicados.
 
-- Una pantalla Flutter con mapa, estilos seleccionables y tres marcadores de guardias de ejemplo.
-- Un campo de búsqueda con autocompletado de Photon, basado en OpenStreetMap.
-- Al seleccionar una sugerencia, se agrega un marcador y el mapa se desplaza con zoom animado.
-- Un selector **Fuente** con dos opciones:
-  - **Photon (actual):** búsqueda en línea con el servicio público de Photon.
-  - **Overture (muestra local):** búsqueda local de prueba sobre dos direcciones extraídas del conjunto de Overture.
-- La muestra local está en `assets/overture_test_addresses.json` e incluye:
-  - Ignacio García Silva 2339, Maipú.
-  - Egaña 1481, Peñalolén. En los datos aparece como “Egaña”, sin el prefijo “Av.”.
-- El mapa usa teselas de MapTiler y el paquete `flutter_map`.
+## Estado de la app
 
-## Qué demuestra la prueba de Overture
+- Mapa Flutter con estilos de mapa.
+- Buscador superior de instalaciones por nombre, dirección, comuna o código.
+- Sugerencias con scroll y cierre al tocar fuera.
+- Animación de cámara al seleccionar una instalación.
+- Agrupación automática de instalaciones cercanas cuando el mapa está alejado.
+- Marcador azul para la instalación seleccionada.
+- Radio configurable de 1 a 30 km.
+- Círculo del radio con animación fluida al cambiar su tamaño.
+- Marcadores de colaboradores dentro del radio.
+- Conteo de colaboradores encontrados.
+- Agrupación automática de instalaciones mediante clusters al alejar el mapa.
+- El mapa inicia sin instalación seleccionada ni círculo de radio.
+- La selección se puede quitar con la `X` del panel o tocando fuera.
+- El radio tiene botones rápidos de 1, 2, 5 y 10 km, además de slider hasta 30 km.
+- El zoom se ajusta de forma animada al cambiar la instalación o el radio.
+- El círculo del radio se anima al cambiar de tamaño y muestra el radio en la etiqueta de la instalación.
+- El buscador muestra sugerencias con scroll y filtra por nombre, dirección, comuna y código.
 
-Se consultó el conjunto abierto de direcciones de Overture y se encontraron las dos direcciones de prueba con coordenadas. La app contiene solo esas dos filas para comparar la experiencia de búsqueda; **no contiene el conjunto completo de Chile**.
+## Alcance actual
 
-La documentación de Overture informa alrededor de 4,2 millones de registros de direcciones para Chile en el conjunto consultado. Esos datos tienen distintas fuentes y calidad; que una dirección esté en el conjunto no garantiza que el punto represente exactamente la puerta del domicilio. El conjunto y sus campos pueden cambiar entre versiones.
+Las distancias son en línea recta usando latitud y longitud. La jornada `4x4`, `5x2`, etc. no determina por sí sola si una persona está disponible en una fecha concreta. Para eso falta importar el rol de turnos, descansos, permisos y ausencias.
 
-## Qué falta para la app final
+La app todavía usa un JSON local. El siguiente paso técnico es reemplazarlo por una base de datos o API con consultas por radio.
 
-1. Definir cómo se importarán las direcciones de instalaciones y guardias desde la base de datos o un archivo.
-2. Preparar una prueba por lote que intente asociar cada dirección a coordenadas, normalizando abreviaturas y acentos.
-3. Guardar el resultado y su nivel de confianza; dejar los casos ambiguos o no encontrados para revisión.
-4. Mantener latitud y longitud en los registros para no repetir la búsqueda.
-5. Consultar los guardias disponibles dentro del radio de la instalación seleccionada.
-6. Reemplazar los marcadores de ejemplo por datos reales de la base de datos.
-7. Elegir una fuente de mapas y revisar sus cuotas, atribuciones y condiciones antes de publicar.
+## Pendientes
 
-## Límites conocidos
-
-- Ningún proveedor garantiza que tenga todas las direcciones o numeraciones.
-- Photon público sirve para probar y para un uso razonable; no ofrece garantía de disponibilidad.
-- La opción local de Overture está limitada a las dos filas de muestra y no busca en millones de registros dentro del teléfono.
-- El prototipo todavía no tiene conexión con la base real, importación masiva, estado real de disponibilidad ni filtro por radio.
-- La búsqueda de direcciones y las teselas del mapa son servicios distintos: cambiar el geocodificador no cambia el proveedor de mapas.
-
-## Referencias de datos
-
-- [Guía de direcciones de Overture](https://docs.overturemaps.org/guides/addresses/)
-- [Fuentes y licencias de los datos de Overture](https://docs.overturemaps.org/attribution/)
-- [Photon, geocodificador de OpenStreetMap](https://github.com/komoot/photon)
+1. Mejorar la presentación visual de marcadores y agrupaciones en esta vista.
+2. Añadir filtros visuales de región, comuna, cliente y tipo de instalación.
+3. Mostrar una lista ordenada por distancia dentro del panel actual.
+4. Completar las coordenadas de los 787 colaboradores pendientes.
+5. Incorporar el calendario real de turnos y disponibilidad.
+6. Conectar la app a la base de datos real.
+7. Diferenciar coordenadas exactas, aproximadas y pendientes.
+8. Corregir o eliminar el test antiguo que todavía referencia `MyApp`.

@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
 import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
@@ -53,22 +55,120 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   List<Map<String, dynamic>> _resultadosBusqueda = [];
   bool _buscando = false;
   bool _busquedaRealizada = false;
-  String _fuenteBusqueda = 'Photon (actual)';
+  String _fuenteBusqueda = 'Instalaciones';
   List<Map<String, dynamic>>? _muestraOverture;
   LatLng? _destinoBuscado;
   String? _nombreDestinoBuscado;
   int _solicitudBusqueda = 0;
+  List<Map<String, dynamic>> _instalaciones = [];
+  List<Map<String, dynamic>> _guardias = [];
+  List<Map<String, dynamic>> _resultadosInstalaciones = [];
+  Map<String, dynamic>? _instalacionSeleccionada;
+  double _radioKm = 5;
+  double _radioVisualKm = 5;
+  bool _panelExpandido = true;
+  String _filtroZona = '';
+  String _filtroComuna = '';
+  String _filtroClienteTipo = '';
+  LatLng? _centroAntesDeFiltro;
+  double? _zoomAntesDeFiltro;
+
+  double _distanciaKm(double lat1, double lon1, double lat2, double lon2) {
+    const r = 6371.0088;
+    final dLat = (lat2 - lat1) * math.pi / 180;
+    final dLon = (lon2 - lon1) * math.pi / 180;
+    final a =
+        math.pow(math.sin(dLat / 2), 2) +
+        math.cos(lat1 * math.pi / 180) *
+            math.cos(lat2 * math.pi / 180) *
+            math.pow(math.sin(dLon / 2), 2);
+    return r * 2 * math.asin(math.sqrt(a));
+  }
+
+  List<Map<String, dynamic>> get _guardiasCercanos {
+    final i = _instalacionSeleccionada;
+    if (i == null) return [];
+    final lat = (i['lat'] as num).toDouble(),
+        lng = (i['lng'] as num).toDouble();
+    final result = _guardias
+        .where(
+          (g) =>
+              _distanciaKm(
+                lat,
+                lng,
+                (g['lat'] as num).toDouble(),
+                (g['lng'] as num).toDouble(),
+              ) <=
+              _radioKm,
+        )
+        .toList();
+    result.sort(
+      (a, b) =>
+          _distanciaKm(
+            lat,
+            lng,
+            (a['lat'] as num).toDouble(),
+            (a['lng'] as num).toDouble(),
+          ).compareTo(
+            _distanciaKm(
+              lat,
+              lng,
+              (b['lat'] as num).toDouble(),
+              (b['lng'] as num).toDouble(),
+            ),
+          ),
+    );
+    return result;
+  }
+
+  List<Map<String, dynamic>> get _instalacionesFiltradas {
+    return _instalaciones.where((i) {
+      final zona = _normalizarTexto('${i['zona']}');
+      final comuna = _normalizarTexto('${i['comuna']}');
+      final texto = _normalizarTexto(
+        '${i['nombre']} ${i['codigo']} ${i['direccion']}',
+      );
+      return (_filtroZona.isEmpty ||
+              _filtroZona
+                  .split(' · ')
+                  .any((v) => zona == _normalizarTexto(v))) &&
+          (_filtroComuna.isEmpty ||
+              _filtroComuna
+                  .split(' · ')
+                  .any((v) => comuna == _normalizarTexto(v))) &&
+          (_filtroClienteTipo.isEmpty ||
+              texto.contains(_normalizarTexto(_filtroClienteTipo)));
+    }).toList();
+  }
 
   @override
   void initState() {
     super.initState();
     _nombreEstiloActual = _mapasDisponibles.keys.first;
+    _cargarDatosGeograficos();
     _animatedMapController = AnimatedMapController(
       vsync: this,
       duration: const Duration(milliseconds: 650),
-      curve: Curves.easeOutCubic,
+      curve: Curves.easeInOutCubic,
       cancelPreviousAnimations: true,
     );
+  }
+
+  Future<void> _cargarDatosGeograficos() async {
+    try {
+      final datos =
+          jsonDecode(await rootBundle.loadString('assets/geo_prueba.json'))
+              as Map<String, dynamic>;
+      if (!mounted) return;
+      setState(() {
+        _instalaciones = (datos['instalaciones'] as List<dynamic>)
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        _guardias = (datos['guardias'] as List<dynamic>)
+            .whereType<Map<String, dynamic>>()
+            .toList();
+      });
+    } catch (_) {}
   }
 
   @override
@@ -94,13 +194,17 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     _animatedMapController.animateTo(
       dest: destino,
       zoom: zoomObjetivo,
-      duration: const Duration(milliseconds: 650),
-      curve: Curves.easeOutCubic,
+      duration: const Duration(milliseconds: 850),
+      curve: Curves.easeInOutCubic,
       cancelPreviousAnimations: true,
     );
   }
 
   void _alEscribirBusqueda(String texto) {
+    if (_fuenteBusqueda == 'Instalaciones') {
+      _filtrarInstalaciones(texto);
+      return;
+    }
     _debounce?.cancel();
     _solicitudBusqueda++;
 
@@ -121,6 +225,337 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
         _buscarConPhoton(consulta);
       }
     });
+  }
+
+  void _filtrarInstalaciones(String texto) {
+    final q = _normalizarTexto(texto);
+    setState(() {
+      _resultadosInstalaciones = _instalaciones
+          .where((i) {
+            final completo = _normalizarTexto(
+              '${i['nombre']} ${i['direccion']} ${i['comuna']} ${i['codigo']}',
+            );
+            return (q.isEmpty || completo.contains(q)) &&
+                (_filtroZona.isEmpty ||
+                    _normalizarTexto(
+                      '${i['zona']}',
+                    ).contains(_normalizarTexto(_filtroZona))) &&
+                (_filtroComuna.isEmpty ||
+                    _normalizarTexto(
+                      '${i['comuna']}',
+                    ).contains(_normalizarTexto(_filtroComuna))) &&
+                (_filtroClienteTipo.isEmpty ||
+                    _normalizarTexto(
+                      '${i['nombre']} ${i['codigo']}',
+                    ).contains(_normalizarTexto(_filtroClienteTipo)));
+          })
+          .take(12)
+          .toList();
+    });
+  }
+
+  void _cambiarRadio(double valor) {
+    setState(() => _radioKm = valor);
+    final i = _instalacionSeleccionada;
+    if (i != null) {
+      final zoom = valor <= 2
+          ? 15.5
+          : valor <= 5
+          ? 14.5
+          : valor <= 10
+          ? 13.5
+          : 12.5;
+      _moverCamaraFluida(
+        LatLng((i['lat'] as num).toDouble(), (i['lng'] as num).toDouble()),
+        zoom,
+      );
+    }
+  }
+
+  void _limpiarSeleccionInstalacion() {
+    setState(() {
+      _instalacionSeleccionada = null;
+      _resultadosInstalaciones = [];
+      _radioVisualKm = _radioKm;
+    });
+  }
+
+  Future<void> _abrirFiltros() async {
+    final zona = TextEditingController(text: _filtroZona);
+    final comuna = TextEditingController(text: _filtroComuna);
+    final tipo = TextEditingController(text: _filtroClienteTipo);
+    final zonas =
+        _instalaciones
+            .map((i) => '${i['zona'] ?? ''}')
+            .where((x) => x.trim().isNotEmpty && x.toLowerCase() != 'null')
+            .toSet()
+            .toList()
+          ..sort();
+    if (zonas.isEmpty) zonas.addAll(const ['RM', 'REGIONES']);
+    final comunas =
+        _instalaciones
+            .map((i) => '${i['comuna']}')
+            .where((x) => x.trim().isNotEmpty)
+            .toSet()
+            .toList()
+          ..sort();
+    await showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Cerrar filtros',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 280),
+      pageBuilder: (context, animation, secondaryAnimation) => Align(
+        alignment: Alignment.centerRight,
+        child: Material(
+          color: Colors.white,
+          elevation: 18,
+          borderRadius: const BorderRadius.horizontal(
+            left: Radius.circular(24),
+          ),
+          child: Theme(
+            data: Theme.of(context).copyWith(
+              inputDecorationTheme: InputDecorationTheme(
+                filled: true,
+                fillColor: const Color(0xFFF6F6F6),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(color: Colors.black, width: 1.2),
+                ),
+              ),
+            ),
+            child: SizedBox(
+              width: math.min(360, MediaQuery.of(context).size.width * .82),
+              height: double.infinity,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  20,
+                  20,
+                  MediaQuery.of(context).viewInsets.bottom + 18,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Filtrar instalaciones',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                    TextField(
+                      controller: zona,
+                      readOnly: true,
+                      onTap: () =>
+                          _seleccionarFiltro('Región o zona', zona, zonas),
+                      decoration: const InputDecoration(
+                        labelText: 'Región o zona',
+                        prefixIcon: Icon(Icons.map_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: comuna,
+                      readOnly: true,
+                      onTap: () => _seleccionarFiltro(
+                        'Ciudad o comuna',
+                        comuna,
+                        comunas,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Ciudad o comuna',
+                        prefixIcon: Icon(Icons.location_city_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: tipo,
+                      decoration: const InputDecoration(
+                        labelText: 'Cliente, tipo o código',
+                        prefixIcon: Icon(Icons.business_outlined),
+                      ),
+                    ),
+                    const Spacer(),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.black,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            if (_filtroZona.isEmpty &&
+                                _filtroComuna.isEmpty &&
+                                _filtroClienteTipo.isEmpty) {
+                              _centroAntesDeFiltro = _animatedMapController
+                                  .mapController
+                                  .camera
+                                  .center;
+                              _zoomAntesDeFiltro = _animatedMapController
+                                  .mapController
+                                  .camera
+                                  .zoom;
+                            }
+                            _filtroZona = zona.text;
+                            _filtroComuna = comuna.text;
+                            _filtroClienteTipo = tipo.text;
+                          });
+                          Navigator.pop(context);
+                          _resultadosInstalaciones = [];
+                          _focusBusqueda.unfocus();
+                          _filtrarInstalaciones(_busquedaController.text);
+                          final visibles = _instalacionesFiltradas;
+                          if (visibles.isNotEmpty) {
+                            final lat =
+                                visibles
+                                    .map((i) => (i['lat'] as num).toDouble())
+                                    .reduce((a, b) => a + b) /
+                                visibles.length;
+                            final lng =
+                                visibles
+                                    .map((i) => (i['lng'] as num).toDouble())
+                                    .reduce((a, b) => a + b) /
+                                visibles.length;
+                            _moverCamaraFluida(
+                              LatLng(lat, lng),
+                              visibles.length == 1
+                                  ? 15
+                                  : visibles.length < 8
+                                  ? 12.5
+                                  : 11.5,
+                            );
+                          }
+                        },
+                        child: const Text('Aplicar filtros'),
+                      ),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.black,
+                      ),
+                      onPressed: () {
+                        setState(() {
+                          _filtroZona = '';
+                          _filtroComuna = '';
+                          _filtroClienteTipo = '';
+                        });
+                        Navigator.pop(context);
+                        _resultadosInstalaciones = [];
+                        _focusBusqueda.unfocus();
+                        if (_centroAntesDeFiltro != null &&
+                            _zoomAntesDeFiltro != null) {
+                          _moverCamaraFluida(
+                            _centroAntesDeFiltro!,
+                            _zoomAntesDeFiltro!,
+                          );
+                          _centroAntesDeFiltro = null;
+                          _zoomAntesDeFiltro = null;
+                        }
+                        _filtrarInstalaciones(_busquedaController.text);
+                      },
+                      child: const Text('Limpiar filtros'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    zona.dispose();
+    comuna.dispose();
+    tipo.dispose();
+  }
+
+  Future<void> _seleccionarFiltro(
+    String titulo,
+    TextEditingController controller,
+    List<String> opciones,
+  ) async {
+    final seleccionadas = controller.text.isEmpty
+        ? <String>{}
+        : controller.text.split(' · ').toSet();
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, refresh) => AlertDialog(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+          title: Text(
+            titulo,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          content: SizedBox(
+            width: 360,
+            height: 420,
+            child: ListView(
+              children: opciones
+                  .map(
+                    (opcion) => CheckboxListTile(
+                      dense: true,
+                      activeColor: Colors.black,
+                      checkColor: Colors.white,
+                      title: Text(opcion),
+                      value: seleccionadas.contains(opcion),
+                      onChanged: (value) => refresh(() {
+                        value == true
+                            ? seleccionadas.add(opcion)
+                            : seleccionadas.remove(opcion);
+                      }),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.black),
+              onPressed: () => refresh(seleccionadas.clear),
+              child: const Text('Limpiar'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.black,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () {
+                controller.text = seleccionadas.join(' · ');
+                Navigator.pop(context);
+              },
+              child: const Text('Aplicar'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _buscarEnMuestraOverture(String consulta) async {
@@ -349,8 +784,14 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               maxZoom: 20,
               onTap: (_, __) {
                 _focusBusqueda.unfocus();
+                _limpiarSeleccionInstalacion();
                 if (_resultadosBusqueda.isNotEmpty) {
-                  setState(() => _resultadosBusqueda = []);
+                  setState(() {
+                    _resultadosBusqueda = [];
+                    _resultadosInstalaciones = [];
+                  });
+                } else if (_resultadosInstalaciones.isNotEmpty) {
+                  setState(() => _resultadosInstalaciones = []);
                 }
               },
             ),
@@ -362,23 +803,165 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                 retinaMode: true,
                 userAgentPackageName: 'com.disponibilidad.guardias',
               ),
+              MarkerClusterLayerWidget(
+                options: MarkerClusterLayerOptions(
+                  maxClusterRadius: 55,
+                  size: const Size(44, 44),
+                  maxZoom: 16,
+                  markers: [
+                    for (final instalacion
+                        in (_filtroZona.isEmpty &&
+                                _filtroComuna.isEmpty &&
+                                _filtroClienteTipo.isEmpty
+                            ? _instalaciones
+                            : _instalacionesFiltradas))
+                      Marker(
+                        point: LatLng(
+                          (instalacion['lat'] as num).toDouble(),
+                          (instalacion['lng'] as num).toDouble(),
+                        ),
+                        width: 150,
+                        height: 58,
+                        child: GestureDetector(
+                          onTap: () {
+                            setState(() {
+                              _instalacionSeleccionada = instalacion;
+                              _busquedaController.text =
+                                  instalacion['nombre'] as String;
+                            });
+                            _moverCamaraFluida(
+                              LatLng(
+                                (instalacion['lat'] as num).toDouble(),
+                                (instalacion['lng'] as num).toDouble(),
+                              ),
+                              15.0,
+                            );
+                          },
+                          child: Column(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.blue.shade700,
+                                  borderRadius: BorderRadius.circular(11),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Colors.black26,
+                                      blurRadius: 4,
+                                    ),
+                                  ],
+                                ),
+                                child: Text(
+                                  instalacion['nombre'] as String,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              const Icon(
+                                Icons.location_on,
+                                color: Colors.blue,
+                                size: 32,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                  builder: (context, markers) => Container(
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade700,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 3),
+                      boxShadow: const [
+                        BoxShadow(color: Colors.black26, blurRadius: 5),
+                      ],
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      '${markers.length}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               MarkerLayer(
                 markers: [
-                  _crearMarcadorGuardia(
-                    punto: _centroInicial,
-                    nombre: 'Guardia Plaza Maipú',
-                    disponible: true,
-                  ),
-                  _crearMarcadorGuardia(
-                    punto: const LatLng(-33.5082, -70.7545),
-                    nombre: 'Guardia Pajaritos',
-                    disponible: true,
-                  ),
-                  _crearMarcadorGuardia(
-                    punto: const LatLng(-33.4535, -70.5982),
-                    nombre: 'Guardia Plaza Ñuñoa',
-                    disponible: true,
-                  ),
+                  for (final guardia in _guardiasCercanos)
+                    _crearMarcadorGuardia(
+                      punto: LatLng(
+                        (guardia['lat'] as num).toDouble(),
+                        (guardia['lng'] as num).toDouble(),
+                      ),
+                      nombre: guardia['nombre'] as String,
+                      disponible: true,
+                    ),
+                  if (false)
+                    _crearMarcadorGuardia(
+                      punto: _centroInicial,
+                      nombre: 'Guardia Plaza Maipú',
+                      disponible: true,
+                    ),
+                  if (false)
+                    _crearMarcadorGuardia(
+                      punto: const LatLng(-33.5082, -70.7545),
+                      nombre: 'Guardia Pajaritos',
+                      disponible: true,
+                    ),
+                  if (false)
+                    _crearMarcadorGuardia(
+                      punto: const LatLng(-33.4535, -70.5982),
+                      nombre: 'Guardia Plaza Ñuñoa',
+                      disponible: true,
+                    ),
+                  if (_instalacionSeleccionada != null)
+                    Marker(
+                      point: LatLng(
+                        (_instalacionSeleccionada!['lat'] as num).toDouble(),
+                        (_instalacionSeleccionada!['lng'] as num).toDouble(),
+                      ),
+                      width: 190,
+                      height: 70,
+                      child: Column(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.shade700,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              '${_instalacionSeleccionada!['nombre']} · Radio ${_radioKm.toStringAsFixed(0)} km',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const Icon(
+                            Icons.location_on,
+                            color: Colors.blue,
+                            size: 38,
+                          ),
+                        ],
+                      ),
+                    ),
                   if (_destinoBuscado != null)
                     Marker(
                       point: _destinoBuscado!,
@@ -417,6 +1000,32 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                     ),
                 ],
               ),
+              if (_instalacionSeleccionada != null)
+                TweenAnimationBuilder<double>(
+                  tween: Tween(begin: _radioVisualKm, end: _radioKm),
+                  duration: const Duration(milliseconds: 420),
+                  curve: Curves.easeOutCubic,
+                  onEnd: () {
+                    if (mounted && _radioVisualKm != _radioKm) {
+                      setState(() => _radioVisualKm = _radioKm);
+                    }
+                  },
+                  builder: (context, radioAnimado, _) => CircleLayer(
+                    circles: [
+                      CircleMarker(
+                        point: LatLng(
+                          (_instalacionSeleccionada!['lat'] as num).toDouble(),
+                          (_instalacionSeleccionada!['lng'] as num).toDouble(),
+                        ),
+                        radius: radioAnimado * 1000,
+                        useRadiusInMeter: true,
+                        color: Colors.blue.withValues(alpha: 0.10),
+                        borderColor: Colors.blue,
+                        borderStrokeWidth: 2,
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
           SafeArea(
@@ -450,8 +1059,15 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                                 controller: _busquedaController,
                                 focusNode: _focusBusqueda,
                                 onChanged: _alEscribirBusqueda,
+                                onTap: () {
+                                  if (_fuenteBusqueda == 'Instalaciones') {
+                                    _filtrarInstalaciones(
+                                      _busquedaController.text,
+                                    );
+                                  }
+                                },
                                 decoration: const InputDecoration(
-                                  hintText: 'Buscar dirección en Chile...',
+                                  hintText: 'Buscar instalación...',
                                   border: InputBorder.none,
                                   hintStyle: TextStyle(fontSize: 15),
                                 ),
@@ -474,6 +1090,20 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                                 icon: const Icon(Icons.close, size: 20),
                                 onPressed: _limpiarBusqueda,
                               ),
+                            IconButton(
+                              icon: Icon(
+                                Icons.tune,
+                                size: 20,
+                                color:
+                                    (_filtroZona.isNotEmpty ||
+                                        _filtroComuna.isNotEmpty ||
+                                        _filtroClienteTipo.isNotEmpty)
+                                    ? Colors.blue
+                                    : Colors.black87,
+                              ),
+                              tooltip: 'Filtros',
+                              onPressed: _abrirFiltros,
+                            ),
                             Container(
                               height: 24,
                               width: 1,
@@ -512,56 +1142,101 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                             ),
                           ],
                         ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 0, 10, 4),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.storage_outlined,
-                                size: 16,
-                                color: Colors.black54,
-                              ),
-                              const SizedBox(width: 6),
-                              const Text(
-                                'Fuente',
-                                style: TextStyle(
-                                  fontSize: 12,
+                        if (false)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 0, 10, 4),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.storage_outlined,
+                                  size: 16,
                                   color: Colors.black54,
                                 ),
-                              ),
-                              const Spacer(),
-                              DropdownButton<String>(
-                                value: _fuenteBusqueda,
-                                underline: const SizedBox(),
-                                isDense: true,
-                                onChanged: (nuevaFuente) {
-                                  if (nuevaFuente == null) return;
-                                  setState(() {
-                                    _fuenteBusqueda = nuevaFuente;
-                                    _resultadosBusqueda = [];
-                                    _busquedaRealizada = false;
-                                  });
-                                  if (_busquedaController.text.trim().length >=
-                                      2) {
-                                    _alEscribirBusqueda(
-                                      _busquedaController.text,
-                                    );
-                                  }
-                                },
-                                items: const [
-                                  DropdownMenuItem(
-                                    value: 'Photon (actual)',
-                                    child: Text('Photon (actual)'),
+                                const SizedBox(width: 6),
+                                const Text(
+                                  'Fuente',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.black54,
                                   ),
-                                  DropdownMenuItem(
-                                    value: 'Overture (muestra local)',
-                                    child: Text('Overture (muestra local)'),
-                                  ),
-                                ],
-                              ),
-                            ],
+                                ),
+                                const SizedBox(height: 18),
+                                DropdownButton<String>(
+                                  value: _fuenteBusqueda,
+                                  underline: const SizedBox(),
+                                  isDense: true,
+                                  onChanged: (nuevaFuente) {
+                                    if (nuevaFuente == null) return;
+                                    setState(() {
+                                      _fuenteBusqueda = nuevaFuente;
+                                      _resultadosBusqueda = [];
+                                      _busquedaRealizada = false;
+                                    });
+                                    if (_busquedaController.text
+                                            .trim()
+                                            .length >=
+                                        2) {
+                                      _alEscribirBusqueda(
+                                        _busquedaController.text,
+                                      );
+                                    }
+                                  },
+                                  items: const [
+                                    DropdownMenuItem(
+                                      value: 'Instalaciones',
+                                      child: Text('Instalaciones'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
+                        if (_resultadosInstalaciones.isNotEmpty) ...[
+                          const Divider(height: 1),
+                          SizedBox(
+                            height: 320,
+                            child: ListView.builder(
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              itemCount: _resultadosInstalaciones.length,
+                              itemBuilder: (context, index) {
+                                final i = _resultadosInstalaciones[index];
+                                return ListTile(
+                                  dense: true,
+                                  leading: const Icon(
+                                    Icons.business_outlined,
+                                    color: Colors.blue,
+                                  ),
+                                  title: Text(
+                                    i['nombre'] as String,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  subtitle: Text(
+                                    '${i['direccion']}, ${i['comuna']}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  onTap: () {
+                                    setState(() {
+                                      _instalacionSeleccionada = i;
+                                      _resultadosInstalaciones = [];
+                                      _busquedaController.text =
+                                          i['nombre'] as String;
+                                    });
+                                    _moverCamaraFluida(
+                                      LatLng(
+                                        (i['lat'] as num).toDouble(),
+                                        (i['lng'] as num).toDouble(),
+                                      ),
+                                      15.0,
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+                          ),
+                        ],
                         if (_resultadosBusqueda.isNotEmpty) ...[
                           const Divider(height: 1),
                           ListView.separated(
@@ -629,6 +1304,220 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               ),
             ),
           ),
+          if (_instalaciones.isNotEmpty && _instalacionSeleccionada != null)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 16,
+              child: Material(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                elevation: 5,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _instalacionSeleccionada!['nombre'] as String,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          Text(
+                            _instalacionSeleccionada!['comuna'] as String,
+                            style: const TextStyle(
+                              color: Colors.black54,
+                              fontSize: 12,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.my_location, size: 19),
+                            tooltip: 'Centrar instalación',
+                            onPressed: () {
+                              final i = _instalacionSeleccionada!;
+                              _moverCamaraFluida(
+                                LatLng(
+                                  (i['lat'] as num).toDouble(),
+                                  (i['lng'] as num).toDouble(),
+                                ),
+                                15.0,
+                              );
+                            },
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              _panelExpandido
+                                  ? Icons.keyboard_arrow_down
+                                  : Icons.keyboard_arrow_up,
+                              size: 21,
+                            ),
+                            tooltip: _panelExpandido ? 'Contraer' : 'Expandir',
+                            onPressed: () => setState(
+                              () => _panelExpandido = !_panelExpandido,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, size: 19),
+                            tooltip: 'Quitar instalación',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 32,
+                              minHeight: 32,
+                            ),
+                            onPressed: _limpiarSeleccionInstalacion,
+                          ),
+                        ],
+                      ),
+                      if (_panelExpandido) ...[
+                        const SizedBox(height: 2),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '${_guardiasCercanos.length} guardias encontrados',
+                            style: TextStyle(
+                              color: Colors.green.shade700,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Row(
+                          children: [
+                            for (final r in [1.0, 2.0, 5.0, 10.0])
+                              Padding(
+                                padding: const EdgeInsets.only(right: 5),
+                                child: ChoiceChip(
+                                  label: Text('${r.toInt()} km'),
+                                  selected: _radioKm == r,
+                                  onSelected: (_) => _cambiarRadio(r),
+                                ),
+                              ),
+                          ],
+                        ),
+                        Row(
+                          children: [
+                            Text(
+                              'Radio ${_radioKm.toStringAsFixed(0)} km',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Expanded(
+                              child: Slider(
+                                value: _radioKm,
+                                min: 1,
+                                max: 30,
+                                divisions: 29,
+                                label: '${_radioKm.toStringAsFixed(0)} km',
+                                onChanged: (v) => setState(() => _radioKm = v),
+                                onChangeEnd: _cambiarRadio,
+                              ),
+                            ),
+                          ],
+                        ),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '${_guardiasCercanos.length} guardias dentro del radio',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.black54,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (false && _instalaciones.isNotEmpty)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 16,
+              child: Material(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                elevation: 5,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.business_outlined, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: DropdownButton<Map<String, dynamic>>(
+                              isExpanded: true,
+                              value: _instalacionSeleccionada,
+                              underline: const SizedBox(),
+                              items: _instalaciones
+                                  .map(
+                                    (i) => DropdownMenuItem(
+                                      value: i,
+                                      child: Text(
+                                        '${i['nombre']} · ${i['comuna']}',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (i) {
+                                if (i == null) return;
+                                setState(() => _instalacionSeleccionada = i);
+                                _moverCamaraFluida(
+                                  LatLng(
+                                    (i['lat'] as num).toDouble(),
+                                    (i['lng'] as num).toDouble(),
+                                  ),
+                                  13.5,
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          const Text('Radio'),
+                          Expanded(
+                            child: Slider(
+                              value: _radioKm,
+                              min: 1,
+                              max: 30,
+                              divisions: 29,
+                              label: '${_radioKm.toStringAsFixed(0)} km',
+                              onChanged: (v) => setState(() => _radioKm = v),
+                            ),
+                          ),
+                          Text('${_radioKm.toStringAsFixed(0)} km'),
+                        ],
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          '${_guardiasCercanos.length} guardias dentro del radio',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.black54,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

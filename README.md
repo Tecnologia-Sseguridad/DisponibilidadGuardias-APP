@@ -1,17 +1,22 @@
-# mapaprueba
+# Disponibilidad de Guardias
 
-A new Flutter project.
+Prototipo Flutter para seleccionar una instalación y visualizar colaboradores cercanos dentro de un radio configurable.
 
-## Getting Started
+## Ejecutar
 
-This project is a starting point for a Flutter application.
+```bash
+flutter pub get
+flutter run -d chrome
+```
 
-A few resources to get you started if this is your first Flutter project:
+## Prueba actual
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+La app usa `assets/geo_prueba.json`, generado desde los Excel preparados. Contiene 111 instalaciones y 309 colaboradores con coordenadas utilizables.
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+El mapa permite buscar instalaciones por nombre, dirección, comuna o código. Las instalaciones se agrupan cuando el mapa está alejado. Al seleccionar una instalación se muestra el radio, los marcadores cercanos y el conteo correspondiente.
+
+La vista actual inicia sin selección. El panel de radio aparece solo al elegir una instalación, incluye accesos rápidos de 1, 2, 5 y 10 km, slider hasta 30 km, animación del círculo y botón para limpiar la selección. Al tocar fuera del mapa también se limpia la selección.
+
+## Documentación
+
+Consulta [`ESTADO_Y_OBJETIVO.md`](ESTADO_Y_OBJETIVO.md) para el detalle de los archivos, cifras actuales y pendientes del proyecto.
