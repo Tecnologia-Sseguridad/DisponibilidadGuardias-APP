@@ -40,6 +40,21 @@ La app todavía usa un JSON local. El siguiente paso técnico es reemplazarlo po
 
 ## Pendientes
 
+### Estado de la vista actual
+
+- Panel de filtros lateral compacto con diseño blanco y negro.
+- Filtros por región/zona, ciudad o comuna y cliente, tipo o código.
+- Selección múltiple mediante ventana secundaria con checkboxes.
+- Aplicar filtros oculta instalaciones no coincidentes y centra el mapa con animación.
+- Limpiar filtros restaura las instalaciones y la posición anterior del mapa.
+- Botón para recentrar una instalación y botón para quitar la selección.
+
+### Siguiente trabajo de esta vista
+
+- Mostrar la lista de colaboradores cercanos ordenada por distancia.
+- Mejorar la presentación de etiquetas y grupos cuando el mapa está alejado.
+- Mostrar estados visuales para filtros activos y cantidad de instalaciones encontradas.
+
 1. Mejorar la presentación visual de marcadores y agrupaciones en esta vista.
 2. Añadir filtros visuales de región, comuna, cliente y tipo de instalación.
 3. Mostrar una lista ordenada por distancia dentro del panel actual.

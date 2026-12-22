@@ -17,6 +17,8 @@ El mapa permite buscar instalaciones por nombre, dirección, comuna o código. L
 
 La vista actual inicia sin selección. El panel de radio aparece solo al elegir una instalación, incluye accesos rápidos de 1, 2, 5 y 10 km, slider hasta 30 km, animación del círculo y botón para limpiar la selección. Al tocar fuera del mapa también se limpia la selección.
 
+El panel lateral de filtros permite seleccionar múltiples regiones o ciudades/comunas, aplicar el filtro con traslado animado del mapa y restaurar la posición anterior al limpiar los filtros.
+
 ## Documentación
 
 Consulta [`ESTADO_Y_OBJETIVO.md`](ESTADO_Y_OBJETIVO.md) para el detalle de los archivos, cifras actuales y pendientes del proyecto.
