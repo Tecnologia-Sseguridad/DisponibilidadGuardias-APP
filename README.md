@@ -1,5 +1,9 @@
 # Disponibilidad de Guardias
 
+## Estado actual
+
+La aplicación trabaja con 111 instalaciones y 1.096 colaboradores geocodificados. Para la búsqueda operativa se muestran 1.009 guardias y se excluyen cargos administrativos, CCTV y supervisión. Los marcadores de guardias abren su detalle al tocarlos y el mapa usa el estilo minimalista fijo.
+
 Prototipo Flutter para seleccionar una instalación y visualizar colaboradores cercanos dentro de un radio configurable.
 
 ## Ejecutar

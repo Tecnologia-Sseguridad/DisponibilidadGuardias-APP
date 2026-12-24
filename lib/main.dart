@@ -9,6 +9,7 @@ import 'package:flutter_map_animations/flutter_map_animations.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 void main() {
   runApp(const DisponibilidadGuardiasApp());
@@ -67,6 +68,11 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   double _radioKm = 5;
   double _radioVisualKm = 5;
   bool _panelExpandido = true;
+  bool _cargandoRadio = false;
+  bool _toqueMarcadorGuardia = false;
+  bool _viendoInstalacionAsignada = false;
+  Map<String, dynamic>? _instalacionVista;
+  Map<String, dynamic>? _guardiaVista;
   String _filtroZona = '';
   String _filtroComuna = '';
   String _filtroClienteTipo = '';
@@ -90,18 +96,28 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     if (i == null) return [];
     final lat = (i['lat'] as num).toDouble(),
         lng = (i['lng'] as num).toDouble();
-    final result = _guardias
-        .where(
-          (g) =>
-              _distanciaKm(
+    final nombreInstalacion = _normalizarTexto('${i['nombre']}');
+    final result = _guardias.where((g) {
+      final asignada = _normalizarTexto('${g['instalacion']}');
+      final palabras = nombreInstalacion
+          .split(' ')
+          .where((p) => p.length > 3)
+          .toList();
+      final coincide =
+          asignada.isNotEmpty &&
+          asignada != '0 0 0' &&
+          (asignada.contains(nombreInstalacion) ||
+              nombreInstalacion.contains(asignada) ||
+              palabras.where(asignada.contains).length >= 2);
+      return coincide &&
+          _distanciaKm(
                 lat,
                 lng,
                 (g['lat'] as num).toDouble(),
                 (g['lng'] as num).toDouble(),
               ) <=
-              _radioKm,
-        )
-        .toList();
+              _radioKm;
+    }).toList();
     result.sort(
       (a, b) =>
           _distanciaKm(
@@ -144,7 +160,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   @override
   void initState() {
     super.initState();
-    _nombreEstiloActual = _mapasDisponibles.keys.first;
+    _nombreEstiloActual = 'Minimalista Uber';
     _cargarDatosGeograficos();
     _animatedMapController = AnimatedMapController(
       vsync: this,
@@ -166,6 +182,9 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
             .toList();
         _guardias = (datos['guardias'] as List<dynamic>)
             .whereType<Map<String, dynamic>>()
+            .where(
+              (g) => _normalizarTexto('${g['cargo']}').startsWith('guardia'),
+            )
             .toList();
       });
     } catch (_) {}
@@ -194,7 +213,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     _animatedMapController.animateTo(
       dest: destino,
       zoom: zoomObjetivo,
-      duration: const Duration(milliseconds: 850),
+      duration: const Duration(milliseconds: 550),
       curve: Curves.easeInOutCubic,
       cancelPreviousAnimations: true,
     );
@@ -255,7 +274,13 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   }
 
   void _cambiarRadio(double valor) {
-    setState(() => _radioKm = valor);
+    setState(() {
+      _radioKm = valor;
+      _cargandoRadio = true;
+    });
+    Future.delayed(const Duration(milliseconds: 350), () {
+      if (mounted) setState(() => _cargandoRadio = false);
+    });
     final i = _instalacionSeleccionada;
     if (i != null) {
       final zoom = valor <= 2
@@ -543,7 +568,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
             ),
             FilledButton(
               style: FilledButton.styleFrom(
-                backgroundColor: Colors.black,
+                backgroundColor: Colors.green,
                 foregroundColor: Colors.white,
               ),
               onPressed: () {
@@ -556,6 +581,203 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
         ),
       ),
     );
+  }
+
+  void _mostrarDetalleGuardia(Map<String, dynamic> guardia) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black54,
+      builder: (context) => SafeArea(
+        minimum: const EdgeInsets.fromLTRB(12, 12, 12, 28),
+        child: AlertDialog(
+          insetPadding: EdgeInsets.zero,
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.white,
+          elevation: 10,
+          titlePadding: const EdgeInsets.fromLTRB(22, 18, 12, 4),
+          contentPadding: const EdgeInsets.fromLTRB(22, 8, 22, 4),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  guardia['nombre'] as String,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _detalleFila(Icons.badge_outlined, 'Cargo', guardia['cargo']),
+              _detalleFila(
+                Icons.schedule_outlined,
+                'Jornada',
+                guardia['jornada'],
+              ),
+              _detalleFila(
+                Icons.business_outlined,
+                'Instalación asignada',
+                guardia['instalacion'],
+              ),
+              _detalleFila(
+                Icons.location_on_outlined,
+                'Ubicación',
+                '${guardia['direccion'] ?? 'Sin dirección'}, ${guardia['comuna'] ?? 'Sin comuna'}',
+              ),
+            ],
+          ),
+          actions: [
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.black,
+                side: const BorderSide(color: Colors.black26),
+              ),
+              icon: const Icon(Icons.business_outlined, size: 18),
+              label: const Text('Ver instalación asignada'),
+              onPressed: () => _verInstalacionAsignada(guardia),
+            ),
+            if (guardia['celular'] != null &&
+                '${guardia['celular']}'.trim().isNotEmpty)
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.black,
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.phone),
+                label: const Text('Llamar'),
+                onPressed: () =>
+                    launchUrl(Uri.parse('tel:${guardia['celular']}')),
+              ),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.black),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cerrar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _detalleFila(IconData icono, String titulo, dynamic valor) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Row(
+      children: [
+        Icon(icono, size: 20, color: Colors.black54),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                titulo,
+                style: const TextStyle(fontSize: 11, color: Colors.black54),
+              ),
+              Text(
+                '${valor ?? 'Sin información'}',
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
+  void _verInstalacionAsignada(Map<String, dynamic> guardia) {
+    final buscada = _normalizarTexto('${guardia['instalacion']}');
+    final palabras = buscada.split(' ').where((p) => p.length > 3).toList();
+    Map<String, dynamic>? instalacion;
+    var mejorPuntaje = 0;
+    for (final candidata in _instalaciones) {
+      final texto = _normalizarTexto(
+        '${candidata['nombre']} ${candidata['comuna']}',
+      );
+      final puntaje =
+          palabras.where(texto.contains).length +
+          (buscada.contains(_normalizarTexto('${candidata['comuna']}'))
+              ? 3
+              : 0);
+      if (puntaje > mejorPuntaje) {
+        mejorPuntaje = puntaje;
+        instalacion = candidata;
+      }
+    }
+    if (instalacion == null || mejorPuntaje < 3) return;
+    Navigator.pop(context);
+    setState(() {
+      _viendoInstalacionAsignada = true;
+      _instalacionVista = instalacion;
+      _guardiaVista = guardia;
+    });
+    _moverCamaraFluida(
+      LatLng(
+        (instalacion['lat'] as num).toDouble(),
+        (instalacion['lng'] as num).toDouble(),
+      ),
+      15.0,
+    );
+    return;
+    Future.delayed(const Duration(milliseconds: 800), () {
+      if (!mounted) return;
+      showDialog<void>(
+        context: context,
+        barrierColor: Colors.transparent,
+        builder: (context) => Align(
+          alignment: Alignment.topCenter,
+          child: AlertDialog(
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            alignment: Alignment.topCenter,
+            insetPadding: const EdgeInsets.fromLTRB(16, 82, 16, 0),
+            title: const Text(
+              'Instalación asignada',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+            ),
+            content: Text(
+              '${instalacion!['nombre']}\n${instalacion['direccion']}, ${instalacion['comuna']}',
+              style: const TextStyle(fontSize: 13),
+            ),
+            actions: [
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: Colors.black),
+                onPressed: () {
+                  Navigator.pop(context);
+                  setState(() => _viendoInstalacionAsignada = false);
+                  final p = LatLng(
+                    (guardia['lat'] as num).toDouble(),
+                    (guardia['lng'] as num).toDouble(),
+                  );
+                  _moverCamaraFluida(p, 16.0);
+                  Future.delayed(const Duration(milliseconds: 700), () {
+                    if (mounted) _mostrarDetalleGuardia(guardia);
+                  });
+                },
+                child: const Text('Cerrar y volver al guardia'),
+              ),
+            ],
+          ),
+        ),
+      );
+    });
   }
 
   Future<void> _buscarEnMuestraOverture(String consulta) async {
@@ -783,6 +1005,10 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               initialZoom: 15.5,
               maxZoom: 20,
               onTap: (_, __) {
+                if (_toqueMarcadorGuardia) {
+                  _toqueMarcadorGuardia = false;
+                  return;
+                }
                 _focusBusqueda.unfocus();
                 _limpiarSeleccionInstalacion();
                 if (_resultadosBusqueda.isNotEmpty) {
@@ -800,7 +1026,8 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                 key: ValueKey(urlTilesActual),
                 urlTemplate: urlTilesActual,
                 tileSize: 256,
-                retinaMode: true,
+                // Evita descargar el doble de teselas en teléfonos de alta densidad.
+                retinaMode: false,
                 userAgentPackageName: 'com.disponibilidad.guardias',
               ),
               MarkerClusterLayerWidget(
@@ -897,7 +1124,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               ),
               MarkerLayer(
                 markers: [
-                  for (final guardia in _guardiasCercanos)
+                  for (final guardia in _guardiasCercanos.take(45))
                     _crearMarcadorGuardia(
                       punto: LatLng(
                         (guardia['lat'] as num).toDouble(),
@@ -905,6 +1132,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                       ),
                       nombre: guardia['nombre'] as String,
                       disponible: true,
+                      guardia: guardia,
                     ),
                   if (false)
                     _crearMarcadorGuardia(
@@ -942,6 +1170,10 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                             decoration: BoxDecoration(
                               color: Colors.blue.shade700,
                               borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: Colors.white, width: 2),
+                              boxShadow: const [
+                                BoxShadow(color: Colors.black38, blurRadius: 6),
+                              ],
                             ),
                             child: Text(
                               '${_instalacionSeleccionada!['nombre']} · Radio ${_radioKm.toStringAsFixed(0)} km',
@@ -1104,42 +1336,6 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                               tooltip: 'Filtros',
                               onPressed: _abrirFiltros,
                             ),
-                            Container(
-                              height: 24,
-                              width: 1,
-                              color: Colors.grey.shade300,
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                              child: DropdownButton<String>(
-                                value: _nombreEstiloActual,
-                                underline: const SizedBox(),
-                                icon: const Icon(
-                                  Icons.layers_outlined,
-                                  size: 20,
-                                  color: Colors.black87,
-                                ),
-                                onChanged: (nuevo) {
-                                  if (nuevo != null) {
-                                    setState(() => _nombreEstiloActual = nuevo);
-                                  }
-                                },
-                                items: _mapasDisponibles.keys.map((nombre) {
-                                  return DropdownMenuItem<String>(
-                                    value: nombre,
-                                    child: Text(
-                                      nombre.split(' ').first,
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
-                            ),
                           ],
                         ),
                         if (false)
@@ -1213,7 +1409,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                   subtitle: Text(
-                                    '${i['direccion']}, ${i['comuna']}',
+                                    'Código: ${('${i['codigo'] ?? ''}').trim().isEmpty ? 'S/N' : i['codigo']} · ${i['direccion']}, ${i['comuna']}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -1304,29 +1500,124 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               ),
             ),
           ),
-          if (_instalaciones.isNotEmpty && _instalacionSeleccionada != null)
+          if (_viendoInstalacionAsignada && _instalacionVista != null)
+            Positioned(
+              top: 76,
+              left: 18,
+              right: 18,
+              child: Material(
+                color: Colors.white,
+                elevation: 7,
+                borderRadius: BorderRadius.circular(18),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 10, 10),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.business_outlined, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Instalación asignada',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.black54,
+                              ),
+                            ),
+                            Text(
+                              '${_instalacionVista!['nombre']}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14,
+                              ),
+                            ),
+                            Text(
+                              '${_instalacionVista!['comuna']}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Colors.black54,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          final guardia = _guardiaVista;
+                          setState(() {
+                            _viendoInstalacionAsignada = false;
+                            _instalacionVista = null;
+                            _guardiaVista = null;
+                          });
+                          if (guardia == null) return;
+                          _moverCamaraFluida(
+                            LatLng(
+                              (guardia['lat'] as num).toDouble(),
+                              (guardia['lng'] as num).toDouble(),
+                            ),
+                            16.0,
+                          );
+                          Future.delayed(const Duration(milliseconds: 600), () {
+                            if (mounted) _mostrarDetalleGuardia(guardia);
+                          });
+                        },
+                        child: const Text(
+                          'Volver al guardia',
+                          style: TextStyle(color: Colors.black),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (_instalaciones.isNotEmpty &&
+              _instalacionSeleccionada != null &&
+              !_viendoInstalacionAsignada)
             Positioned(
               left: 16,
               right: 16,
               bottom: 16,
               child: Material(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(20),
                 elevation: 5,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
                   child: Column(
                     children: [
                       Row(
                         children: [
                           Expanded(
-                            child: Text(
-                              _instalacionSeleccionada!['nombre'] as String,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 15,
-                              ),
-                              overflow: TextOverflow.ellipsis,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _instalacionSeleccionada!['nombre'] as String,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  (('${_instalacionSeleccionada!['codigo'] ?? ''}')
+                                          .trim()
+                                          .isEmpty
+                                      ? 'S/N'
+                                      : '${_instalacionSeleccionada!['codigo']}'),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.black54,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                           Text(
@@ -1374,66 +1665,240 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                           ),
                         ],
                       ),
-                      if (_panelExpandido) ...[
-                        const SizedBox(height: 2),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            '${_guardiasCercanos.length} guardias encontrados',
-                            style: TextStyle(
-                              color: Colors.green.shade700,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Row(
-                          children: [
-                            for (final r in [1.0, 2.0, 5.0, 10.0])
-                              Padding(
-                                padding: const EdgeInsets.only(right: 5),
-                                child: ChoiceChip(
-                                  label: Text('${r.toInt()} km'),
-                                  selected: _radioKm == r,
-                                  onSelected: (_) => _cambiarRadio(r),
-                                ),
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                        child: !_panelExpandido
+                            ? const SizedBox.shrink()
+                            : Column(
+                                children: [
+                                  if (_panelExpandido) ...[
+                                    const SizedBox(height: 2),
+                                    const SizedBox(height: 5),
+                                    Row(
+                                      children: [
+                                        for (final r in [1.0, 2.0, 5.0, 10.0])
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              right: 5,
+                                            ),
+                                            child: ChoiceChip(
+                                              label: Text('${r.toInt()} km'),
+                                              selected: _radioKm == r,
+                                              onSelected: (_) =>
+                                                  _cambiarRadio(r),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    Row(
+                                      children: [
+                                        Text(
+                                          'Radio ${_radioKm.toStringAsFixed(0)} km',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: Slider(
+                                            value: _radioKm,
+                                            min: 1,
+                                            max: 30,
+                                            divisions: 29,
+                                            label:
+                                                '${_radioKm.toStringAsFixed(0)} km',
+                                            onChanged: (v) =>
+                                                setState(() => _radioKm = v),
+                                            onChangeEnd: _cambiarRadio,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Row(
+                                        children: [
+                                          Text(
+                                            '${_guardiasCercanos.length} guardias dentro del radio',
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              color: Colors.black54,
+                                            ),
+                                          ),
+                                          if (_cargandoRadio) ...[
+                                            const SizedBox(width: 8),
+                                            const SizedBox(
+                                              width: 12,
+                                              height: 12,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    if (_guardiasCercanos.length > 3)
+                                      Align(
+                                        alignment: Alignment.centerRight,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(
+                                              Icons.swipe_vertical,
+                                              size: 15,
+                                              color: Colors.black45,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            const Text(
+                                              'Desliza para ver más',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: Colors.black45,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    SizedBox(
+                                      height:
+                                          MediaQuery.of(context).size.height <
+                                              760
+                                          ? 170
+                                          : 215,
+                                      child: _guardiasCercanos.isEmpty
+                                          ? Center(
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: const [
+                                                  Icon(
+                                                    Icons
+                                                        .person_search_outlined,
+                                                    size: 28,
+                                                    color: Colors.black38,
+                                                  ),
+                                                  SizedBox(height: 6),
+                                                  Text(
+                                                    'No hay guardias dentro del radio',
+                                                    style: TextStyle(
+                                                      color: Colors.black54,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    'Prueba aumentando el radio',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color: Colors.black38,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            )
+                                          : Scrollbar(
+                                              thumbVisibility:
+                                                  _guardiasCercanos.length > 3,
+                                              child: ListView.separated(
+                                                itemCount:
+                                                    _guardiasCercanos.length,
+                                                separatorBuilder: (_, __) =>
+                                                    const Divider(height: 1),
+                                                itemBuilder: (context, index) {
+                                                  final guardia =
+                                                      _guardiasCercanos[index];
+                                                  final instalacion =
+                                                      _instalacionSeleccionada!;
+                                                  final distancia =
+                                                      _distanciaKm(
+                                                        (instalacion['lat']
+                                                                as num)
+                                                            .toDouble(),
+                                                        (instalacion['lng']
+                                                                as num)
+                                                            .toDouble(),
+                                                        (guardia['lat'] as num)
+                                                            .toDouble(),
+                                                        (guardia['lng'] as num)
+                                                            .toDouble(),
+                                                      );
+                                                  return ListTile(
+                                                    dense: true,
+                                                    contentPadding:
+                                                        EdgeInsets.zero,
+                                                    leading: CircleAvatar(
+                                                      radius: 16,
+                                                      backgroundColor:
+                                                          Colors.green.shade50,
+                                                      child: Icon(
+                                                        Icons.person_outline,
+                                                        size: 18,
+                                                        color: Colors
+                                                            .green
+                                                            .shade700,
+                                                      ),
+                                                    ),
+                                                    title: Text(
+                                                      guardia['nombre']
+                                                          as String,
+                                                      maxLines: 2,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    subtitle: Text(
+                                                      '${guardia['cargo']} · Jornada ${guardia['jornada']}\nAsignado: ${guardia['instalacion'] ?? 'Sin instalación'}',
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontSize: 11,
+                                                      ),
+                                                    ),
+                                                    trailing: Text(
+                                                      '${distancia.toStringAsFixed(1)} km',
+                                                      style: const TextStyle(
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    onTap: () {
+                                                      final punto = LatLng(
+                                                        (guardia['lat'] as num)
+                                                            .toDouble(),
+                                                        (guardia['lng'] as num)
+                                                            .toDouble(),
+                                                      );
+                                                      _moverCamaraFluida(
+                                                        punto,
+                                                        16.0,
+                                                      );
+                                                      Future.delayed(
+                                                        const Duration(
+                                                          milliseconds: 220,
+                                                        ),
+                                                        () {
+                                                          if (mounted)
+                                                            _mostrarDetalleGuardia(
+                                                              guardia,
+                                                            );
+                                                        },
+                                                      );
+                                                    },
+                                                  );
+                                                },
+                                              ),
+                                            ),
+                                    ),
+                                  ],
+                                ],
                               ),
-                          ],
-                        ),
-                        Row(
-                          children: [
-                            Text(
-                              'Radio ${_radioKm.toStringAsFixed(0)} km',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Expanded(
-                              child: Slider(
-                                value: _radioKm,
-                                min: 1,
-                                max: 30,
-                                divisions: 29,
-                                label: '${_radioKm.toStringAsFixed(0)} km',
-                                onChanged: (v) => setState(() => _radioKm = v),
-                                onChangeEnd: _cambiarRadio,
-                              ),
-                            ),
-                          ],
-                        ),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            '${_guardiasCercanos.length} guardias dentro del radio',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.black54,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ],
                   ),
                 ),
@@ -1503,16 +1968,6 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                           Text('${_radioKm.toStringAsFixed(0)} km'),
                         ],
                       ),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '${_guardiasCercanos.length} guardias dentro del radio',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: Colors.black54,
-                          ),
-                        ),
-                      ),
                     ],
                   ),
                 ),
@@ -1527,6 +1982,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     required LatLng punto,
     required String nombre,
     required bool disponible,
+    Map<String, dynamic>? guardia,
   }) {
     final colorEstado = disponible ? const Color(0xFF00C853) : Colors.grey;
 
@@ -1535,7 +1991,15 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
       width: 130,
       height: 68,
       child: GestureDetector(
-        onTap: () => _moverCamaraFluida(punto, 17.5),
+        onTap: () {
+          _toqueMarcadorGuardia = true;
+          _moverCamaraFluida(punto, 17.5);
+          if (guardia != null) {
+            Future.delayed(const Duration(milliseconds: 220), () {
+              if (mounted) _mostrarDetalleGuardia(guardia);
+            });
+          }
+        },
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

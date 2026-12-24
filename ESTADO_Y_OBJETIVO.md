@@ -1,5 +1,15 @@
 # Disponibilidad de Guardias: objetivo y estado actual
 
+## Actualización de progreso
+
+- `assets/geo_prueba.json` contiene 111 instalaciones y 1.096 colaboradores geocodificados.
+- La vista operativa muestra únicamente 1.009 cargos de guardia (`GUARDIA` y `GUARDIA JORNADA PARCIAL`); se excluyen administrativos, CCTV y supervisores.
+- Los resultados cercanos respetan simultáneamente el radio y la instalación asignada.
+- Los marcadores de guardias son interactivos: al tocarlos centran el mapa y abren el detalle.
+- El estilo Minimalista Uber quedó fijo como estilo predeterminado.
+- Se redujo la carga de teselas y se limitan los marcadores visibles para mejorar el rendimiento móvil.
+- Los modales respetan SafeArea para no quedar ocultos por la barra nativa de Android.
+
 ## Objetivo
 
 Consultar instalaciones y encontrar colaboradores cercanos dentro de un radio configurable. La instalación se selecciona desde el buscador y el mapa muestra sus coordenadas, el radio y los colaboradores que tienen coordenadas válidas dentro de ese radio.
