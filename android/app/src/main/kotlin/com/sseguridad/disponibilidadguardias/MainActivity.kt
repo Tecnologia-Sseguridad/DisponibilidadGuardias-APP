@@ -1,4 +1,4 @@
-package com.example.mapaprueba
+package com.sseguridad.disponibilidadguardias
 
 import io.flutter.embedding.android.FlutterActivity
 

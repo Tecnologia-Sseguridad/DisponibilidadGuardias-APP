@@ -10,8 +10,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mapaprueba/main.dart';
 
 void main() {
-  testWidgets('carga la pantalla principal', (WidgetTester tester) async {
+  testWidgets('carga la pantalla de acceso', (WidgetTester tester) async {
     await tester.pumpWidget(const DisponibilidadGuardiasApp());
-    expect(find.byType(PrototipoMapaScreen), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Disponibilidad Guardias'), findsOneWidget);
   });
 }

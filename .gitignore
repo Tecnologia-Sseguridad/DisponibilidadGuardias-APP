@@ -43,3 +43,12 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+# Dependencias generadas localmente
+node_modules/
+backend/node_modules/
+
+# Bases de datos y archivos temporales locales
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+android/build/

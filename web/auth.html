@@ -1,0 +1,11 @@
+<!doctype html>
+<title>Autenticación completada</title>
+<p>Puedes cerrar esta ventana.</p>
+<script>
+(function () {
+  const message = {"flutter-web-auth-2": window.location.href};
+  const target = window.opener || window.parent;
+  if (target) target.postMessage(message, '*');
+  setTimeout(function () { window.close(); }, 250);
+})();
+</script>
