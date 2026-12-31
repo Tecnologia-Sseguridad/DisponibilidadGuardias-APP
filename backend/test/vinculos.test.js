@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+import { iniciar } from '../src/vinculos.js';
+
+test('Agrupa solo equivalencias confirmadas y conserva domicilios',()=>{
+ const d=new Database(':memory:');
+ d.exec(`CREATE TABLE instalaciones(id INTEGER PRIMARY KEY,nombre,codigo_instalacion,direccion,comuna,estado);
+ CREATE TABLE guardias(id INTEGER PRIMARY KEY,instalacion_asignada,codigo_instalacion,estado,latitud);
+ INSERT INTO instalaciones VALUES(1,'Local Maipú','A','Uno','Maipú','Activo'),(2,'Local Norte','B','Dos','Maipú','Activo');
+ INSERT INTO guardias VALUES(1,'LOCAL  MAIPU',NULL,'Activo',-31),(2,'Mercado',NULL,'Activo',-32),(3,'mercado','S/N','Activo',-33),(4,'Local',NULL,'Activo',-34);`);
+ d.exec('ALTER TABLE instalaciones ADD COLUMN latitud; ALTER TABLE instalaciones ADD COLUMN longitud');
+ const links=iniciar(d);
+ d.exec("INSERT INTO instalaciones(id,nombre,codigo_instalacion,estado) VALUES(3,'Lider Express','60','Activo'),(4,'Lider Express','61','Activo'),(5,'Jumbo','J508','Activo'),(6,'Dark Store','J508-1','Activo')");
+ const cat=links.catalogo();
+ assert.equal(cat.asignada({instalacion_asignada:'Express (61)'}).id,4);
+ assert.equal(cat.asignada({instalacion_asignada:'Lider Express'}),undefined);
+ assert.equal(cat.asignada({instalacion_asignada:'Darkstore J508-1 Viña'}).id,6);
+ const ids=()=>d.prepare('select instalacion_id from guardias order by id').pluck().all();
+ assert.deepEqual(ids(),[1,null,null,null]);
+ const review=links.catalogo().review(links.guards());
+ assert.equal(review.pendientes[0].cantidad,2);
+ assert.deepEqual(ids(),[1,null,null,null]);
+ links.apply([{nombre:'Mercado',id:2}],links.guards());
+ assert.deepEqual(ids(),[1,2,2,null]);
+ assert.throws(()=>links.apply([{nombre:'Mercado',id:1}],links.guards()));
+ d.exec("insert into guardias values(5,' MERCADO ',null,'Activo',-35,null)");
+ iniciar(d);
+ assert.deepEqual(ids(),[1,2,2,null,2]);
+ assert.equal(d.prepare('select latitud from guardias where id=2').get().latitud,-32);
+ d.exec('delete from instalaciones where id=2');
+ assert.deepEqual(ids(),[1,null,null,null,null]);
+ assert.equal(d.prepare('select * from alias_instalacion').all().length,0);
+ d.close();
+});

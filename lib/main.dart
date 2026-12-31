@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'filtros.dart';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'dart:convert';
@@ -178,7 +179,17 @@ class _AuthGateState extends State<AuthGate> {
   Widget build(BuildContext context) {
     if (_loading && _token == null) return const _LoginScreen(loading: true);
     if (_token == null) return _LoginScreen(onLogin: _login, error: _error);
-    return PrototipoMapaScreen(onLogout: _logout);
+    final claims = _token!.split('.');
+    String? signedInAs;
+    if (claims.length == 3) {
+      try {
+        final normalized = base64Url.normalize(claims[1]);
+        final payload = jsonDecode(utf8.decode(base64Url.decode(normalized)))
+            as Map<String, dynamic>;
+        signedInAs = '${payload['preferred_username'] ?? payload['email'] ?? payload['name'] ?? ''}'.trim();
+      } catch (_) {}
+    }
+    return PrototipoMapaScreen(onLogout: _logout, signedInAs: signedInAs);
   }
 }
 
@@ -359,7 +370,8 @@ class _MicrosoftMark extends StatelessWidget {
 
 class PrototipoMapaScreen extends StatefulWidget {
   final VoidCallback? onLogout;
-  const PrototipoMapaScreen({super.key, this.onLogout});
+  final String? signedInAs;
+  const PrototipoMapaScreen({super.key, this.onLogout, this.signedInAs});
 
   @override
   State<PrototipoMapaScreen> createState() => _PrototipoMapaScreenState();
@@ -407,9 +419,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   bool _viendoInstalacionAsignada = false;
   Map<String, dynamic>? _instalacionVista;
   Map<String, dynamic>? _guardiaVista;
-  String _filtroZona = '';
-  String _filtroComuna = '';
-  String _filtroClienteTipo = '';
+  Filtros _mapFilters = {};
   LatLng? _centroAntesDeFiltro;
   double? _zoomAntesDeFiltro;
 
@@ -425,24 +435,15 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     return r * 2 * math.asin(math.sqrt(a));
   }
 
-  List<Map<String, dynamic>> get _guardiasCercanos {
+  List<Map<String, dynamic>> _calcularCercanos() {
     final i = _instalacionSeleccionada;
     if (i == null) return [];
     final lat = (i['lat'] as num).toDouble(),
         lng = (i['lng'] as num).toDouble();
-    final nombreInstalacion = _normalizarTexto('${i['nombre']}');
     final result = _guardias.where((g) {
-      final asignada = _normalizarTexto('${g['instalacion']}');
-      final palabras = nombreInstalacion
-          .split(' ')
-          .where((p) => p.length > 3)
-          .toList();
-      final coincide =
-          asignada.isNotEmpty &&
-          asignada != '0 0 0' &&
-          (asignada.contains(nombreInstalacion) ||
-              nombreInstalacion.contains(asignada) ||
-              palabras.where(asignada.contains).length >= 2);
+      final coincide = i['clave_sucursal'] != null
+          ? g['clave_sucursal'] == i['clave_sucursal']
+          : identical(buscarAsignada(g, _instalaciones), i);
       return coincide &&
           _distanciaKm(
                 lat,
@@ -471,25 +472,8 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     return result;
   }
 
-  List<Map<String, dynamic>> get _instalacionesFiltradas {
-    return _instalaciones.where((i) {
-      final zona = _normalizarTexto('${i['zona']}');
-      final comuna = _normalizarTexto('${i['comuna']}');
-      final texto = _normalizarTexto(
-        '${i['nombre']} ${i['codigo']} ${i['direccion']}',
-      );
-      return (_filtroZona.isEmpty ||
-              _filtroZona
-                  .split(' · ')
-                  .any((v) => zona == _normalizarTexto(v))) &&
-          (_filtroComuna.isEmpty ||
-              _filtroComuna
-                  .split(' · ')
-                  .any((v) => comuna == _normalizarTexto(v))) &&
-          (_filtroClienteTipo.isEmpty ||
-              texto.contains(_normalizarTexto(_filtroClienteTipo)));
-    }).toList();
-  }
+  List<Map<String, dynamic>> get _instalacionesFiltradas =>
+      _instalaciones.where((i) => coincide(i, _mapFilters)).toList();
 
   @override
   void initState() {
@@ -514,8 +498,10 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
         http.get(Uri.parse('http://$host:8787/api/guardias')),
       ]);
       if (responses.every((r) => r.statusCode == 200)) {
-        _totalInstalaciones = (jsonDecode(responses[0].body)['total'] as num?)?.toInt() ?? 0;
-        _totalGuardias = (jsonDecode(responses[1].body)['total'] as num?)?.toInt() ?? 0;
+        _totalInstalaciones =
+            (jsonDecode(responses[0].body)['total'] as num?)?.toInt() ?? 0;
+        _totalGuardias =
+            (jsonDecode(responses[1].body)['total'] as num?)?.toInt() ?? 0;
         final instalaciones =
             (jsonDecode(responses[0].body)['resultados'] as List)
                 .whereType<Map<String, dynamic>>()
@@ -524,6 +510,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                     ...i,
                     'lat': i['lat'] ?? i['latitud'],
                     'lng': i['lng'] ?? i['longitud'],
+                    'codigo': i['codigo'] ?? i['codigo_instalacion'],
                     'nombre': i['nombre'] ?? i['nombre_instalacion'],
                   },
                 )
@@ -537,6 +524,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                 'lat': g['lat'] ?? g['latitud'],
                 'lng': g['lng'] ?? g['longitud'],
                 'nombre': g['nombre'] ?? g['nombre_completo'],
+                'instalacion': g['instalacion_asignada'] ?? g['instalacion'],
               },
             )
             .where((g) => g['lat'] is num && g['lng'] is num)
@@ -546,17 +534,24 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               ).startsWith('guardia'),
             )
             .toList();
-        if (instalaciones.isNotEmpty || guardias.isNotEmpty) {
-          if (mounted)
-            setState(() {
-              _instalaciones = instalaciones;
-              _guardias = guardias;
-            });
-          return;
+        if (mounted) {
+          setState(() {
+            _instalaciones = instalaciones;
+            _resultadosInstalaciones = [];
+            _guardias = guardias;
+          });
         }
+        return;
       }
-    } catch (_) {
-      // En desarrollo, conserva el conjunto local si el backend no está iniciado.
+    } catch (_) {}
+    if (_totalGuardias != 0 || _totalInstalaciones != 0) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudieron actualizar los totales.'),
+          ),
+        );
+      return;
     }
     try {
       final datos =
@@ -585,6 +580,17 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
     _focusBusqueda.dispose();
     _animatedMapController.dispose();
     super.dispose();
+  }
+
+  Widget _capaMapa() {
+    final url = _construirUrlTiles(_mapasDisponibles[_nombreEstiloActual]!);
+    return TileLayer(
+      key: ValueKey(url),
+      urlTemplate: url,
+      tileSize: 256,
+      retinaMode: false,
+      userAgentPackageName: 'com.disponibilidad.guardias',
+    );
   }
 
   String _construirUrlTiles(String mapId) {
@@ -636,24 +642,12 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   void _filtrarInstalaciones(String texto) {
     final q = _normalizarTexto(texto);
     setState(() {
-      _resultadosInstalaciones = _instalaciones
+      _resultadosInstalaciones = _instalacionesFiltradas
           .where((i) {
             final completo = _normalizarTexto(
-              '${i['nombre']} ${i['direccion']} ${i['comuna']} ${i['codigo']}',
+              '${i['nombre']} ${i['direccion']} ${i['comuna']} ${i['codigo']} ${i['alias'] ?? ''}',
             );
-            return (q.isEmpty || completo.contains(q)) &&
-                (_filtroZona.isEmpty ||
-                    _normalizarTexto(
-                      '${i['zona']}',
-                    ).contains(_normalizarTexto(_filtroZona))) &&
-                (_filtroComuna.isEmpty ||
-                    _normalizarTexto(
-                      '${i['comuna']}',
-                    ).contains(_normalizarTexto(_filtroComuna))) &&
-                (_filtroClienteTipo.isEmpty ||
-                    _normalizarTexto(
-                      '${i['nombre']} ${i['codigo']}',
-                    ).contains(_normalizarTexto(_filtroClienteTipo)));
+            return q.isEmpty || completo.contains(q);
           })
           .take(12)
           .toList();
@@ -693,285 +687,175 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   }
 
   Future<void> _abrirFiltros() async {
-    final zona = TextEditingController(text: _filtroZona);
-    final comuna = TextEditingController(text: _filtroComuna);
-    final tipo = TextEditingController(text: _filtroClienteTipo);
-    final zonas =
-        _instalaciones
-            .map((i) => '${i['zona'] ?? ''}')
-            .where((x) => x.trim().isNotEmpty && x.toLowerCase() != 'null')
-            .toSet()
-            .toList()
-          ..sort();
-    if (zonas.isEmpty) zonas.addAll(const ['RM', 'REGIONES']);
-    final comunas =
-        _instalaciones
-            .map((i) => '${i['comuna']}')
-            .where((x) => x.trim().isNotEmpty)
-            .toSet()
-            .toList()
-          ..sort();
-    await showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Cerrar filtros',
-      barrierColor: Colors.black54,
-      transitionDuration: const Duration(milliseconds: 280),
-      pageBuilder: (context, animation, secondaryAnimation) => Align(
-        alignment: Alignment.centerRight,
-        child: Material(
-          color: Colors.white,
-          elevation: 18,
-          borderRadius: const BorderRadius.horizontal(
-            left: Radius.circular(24),
-          ),
-          child: Theme(
-            data: Theme.of(context).copyWith(
-              inputDecorationTheme: InputDecorationTheme(
-                filled: true,
-                fillColor: const Color(0xFFF6F6F6),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Colors.black, width: 1.2),
-                ),
-              ),
-            ),
-            child: SizedBox(
-              width: math.min(360, MediaQuery.of(context).size.width * .82),
-              height: double.infinity,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  20,
-                  20,
-                  MediaQuery.of(context).viewInsets.bottom + 18,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Filtrar instalaciones',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
-                    ),
-                    TextField(
-                      controller: zona,
-                      readOnly: true,
-                      onTap: () =>
-                          _seleccionarFiltro('Región o zona', zona, zonas),
-                      decoration: const InputDecoration(
-                        labelText: 'Región o zona',
-                        prefixIcon: Icon(Icons.map_outlined),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: comuna,
-                      readOnly: true,
-                      onTap: () => _seleccionarFiltro(
-                        'Ciudad o comuna',
-                        comuna,
-                        comunas,
-                      ),
-                      decoration: const InputDecoration(
-                        labelText: 'Ciudad o comuna',
-                        prefixIcon: Icon(Icons.location_city_outlined),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: tipo,
-                      decoration: const InputDecoration(
-                        labelText: 'Cliente, tipo o código',
-                        prefixIcon: Icon(Icons.business_outlined),
-                      ),
-                    ),
-                    const Spacer(),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.black,
-                          foregroundColor: Colors.white,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            if (_filtroZona.isEmpty &&
-                                _filtroComuna.isEmpty &&
-                                _filtroClienteTipo.isEmpty) {
-                              _centroAntesDeFiltro = _animatedMapController
-                                  .mapController
-                                  .camera
-                                  .center;
-                              _zoomAntesDeFiltro = _animatedMapController
-                                  .mapController
-                                  .camera
-                                  .zoom;
-                            }
-                            _filtroZona = zona.text;
-                            _filtroComuna = comuna.text;
-                            _filtroClienteTipo = tipo.text;
-                          });
-                          Navigator.pop(context);
-                          _resultadosInstalaciones = [];
-                          _focusBusqueda.unfocus();
-                          _filtrarInstalaciones(_busquedaController.text);
-                          final visibles = _instalacionesFiltradas;
-                          if (visibles.isNotEmpty) {
-                            final lat =
-                                visibles
-                                    .map((i) => (i['lat'] as num).toDouble())
-                                    .reduce((a, b) => a + b) /
-                                visibles.length;
-                            final lng =
-                                visibles
-                                    .map((i) => (i['lng'] as num).toDouble())
-                                    .reduce((a, b) => a + b) /
-                                visibles.length;
-                            _moverCamaraFluida(
-                              LatLng(lat, lng),
-                              visibles.length == 1
-                                  ? 15
-                                  : visibles.length < 8
-                                  ? 12.5
-                                  : 11.5,
-                            );
-                          }
-                        },
-                        child: const Text('Aplicar filtros'),
-                      ),
-                    ),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        foregroundColor: Colors.black,
-                      ),
-                      onPressed: () {
-                        setState(() {
-                          _filtroZona = '';
-                          _filtroComuna = '';
-                          _filtroClienteTipo = '';
-                        });
-                        Navigator.pop(context);
-                        _resultadosInstalaciones = [];
-                        _focusBusqueda.unfocus();
-                        if (_centroAntesDeFiltro != null &&
-                            _zoomAntesDeFiltro != null) {
-                          _moverCamaraFluida(
-                            _centroAntesDeFiltro!,
-                            _zoomAntesDeFiltro!,
-                          );
-                          _centroAntesDeFiltro = null;
-                          _zoomAntesDeFiltro = null;
-                        }
-                        _filtrarInstalaciones(_busquedaController.text);
-                      },
-                      child: const Text('Limpiar filtros'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+    _focusBusqueda.unfocus();
+    final result = await abrirPanel(
+      context,
+      _instalaciones,
+      _mapFilters,
+      guardias: false,
     );
-    zona.dispose();
-    comuna.dispose();
-    tipo.dispose();
+    if (mounted && result != null) _aplicarMapa(result);
   }
 
-  Future<void> _seleccionarFiltro(
-    String titulo,
-    TextEditingController controller,
-    List<String> opciones,
-  ) async {
-    final seleccionadas = controller.text.isEmpty
-        ? <String>{}
-        : controller.text.split(' · ').toSet();
-    await showDialog<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, refresh) => AlertDialog(
-          backgroundColor: Colors.white,
-          surfaceTintColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(22),
+  void _aplicarMapa(Filtros filtros) {
+    final cam = _animatedMapController.mapController.camera;
+    if (_mapFilters.isEmpty && filtros.isNotEmpty) {
+      _centroAntesDeFiltro = cam.center;
+      _zoomAntesDeFiltro = cam.zoom;
+    }
+    _debounce?.cancel();
+    _focusBusqueda.unfocus();
+    _busquedaController.clear();
+    setState(() {
+      _mapFilters = filtros;
+      _resultadosInstalaciones = [];
+      _instalacionSeleccionada = null;
+    });
+    if (filtros.isEmpty) {
+      if (_centroAntesDeFiltro != null)
+        _moverCamaraFluida(_centroAntesDeFiltro!, _zoomAntesDeFiltro!);
+      _centroAntesDeFiltro = null;
+      _zoomAntesDeFiltro = null;
+      return;
+    }
+    final points = _instalacionesFiltradas
+        .map(
+          (i) => LatLng(
+            (i['lat'] as num).toDouble(),
+            (i['lng'] as num).toDouble(),
           ),
-          title: Text(
-            titulo,
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-          content: SizedBox(
-            width: 360,
-            height: 420,
-            child: ListView(
-              children: opciones
-                  .map(
-                    (opcion) => CheckboxListTile(
-                      dense: true,
-                      activeColor: Colors.black,
-                      checkColor: Colors.white,
-                      title: Text(opcion),
-                      value: seleccionadas.contains(opcion),
-                      onChanged: (value) => refresh(() {
-                        value == true
-                            ? seleccionadas.add(opcion)
-                            : seleccionadas.remove(opcion);
-                      }),
-                    ),
-                  )
-                  .toList(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              style: TextButton.styleFrom(foregroundColor: Colors.black),
-              onPressed: () => refresh(seleccionadas.clear),
-              child: const Text('Limpiar'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: Colors.green,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () {
-                controller.text = seleccionadas.join(' · ');
-                Navigator.pop(context);
-              },
-              child: const Text('Aplicar'),
-            ),
-          ],
-        ),
-      ),
-    );
+        )
+        .toList();
+    if (points.isEmpty) return;
+    if (points.length == 1) {
+      _moverCamaraFluida(points.first, 15);
+      return;
+    }
+    final fit = CameraFit.bounds(
+      bounds: LatLngBounds.fromPoints(points),
+      padding: const EdgeInsets.fromLTRB(44, 146, 44, 52),
+      maxZoom: 15,
+    ).fit(cam);
+    _moverCamaraFluida(fit.center, fit.zoom);
   }
 
   void _mostrarDetalleGuardia(Map<String, dynamic> guardia) {
-    showDialog<void>(
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: true,
+      enableDrag: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black54,
+      builder: (sheetContext) {
+        final phone = '${guardia['telefono'] ?? guardia['celular'] ?? ''}'.trim();
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+            child: Material(
+              color: Colors.white,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(28),
+                bottom: Radius.circular(20),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(sheetContext).height * .72,
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 42,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: Colors.black12,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          const Icon(Icons.person_pin_circle_outlined,
+                              color: Color(0xff5d43a8), size: 26),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '${guardia['nombre'] ?? 'Guardia'}',
+                              style: const TextStyle(
+                                  fontSize: 19, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Cerrar',
+                            onPressed: () => Navigator.pop(sheetContext),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 8),
+                      _detalleFila(Icons.badge_outlined, 'Cargo',
+                          guardia['cargo'] ?? 'Guardia'),
+                      _detalleFila(Icons.schedule_outlined, 'Jornada',
+                          guardia['jornada']),
+                      _detalleFila(Icons.phone_outlined, 'Teléfono',
+                          phone.isEmpty ? 'No registrado' : phone),
+                      _detalleFila(Icons.business_outlined,
+                          'Instalación asignada', guardia['instalacion'] ?? 'No registrada'),
+                      _detalleFila(Icons.location_on_outlined, 'Ubicación',
+                          '${guardia['direccion'] ?? 'Sin dirección'}, ${guardia['comuna'] ?? 'Sin comuna'}'),
+                      const SizedBox(height: 4),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => Navigator.pop(sheetContext),
+                              icon: const Icon(Icons.close),
+                              label: const Text('Cerrar'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: phone.isEmpty
+                                  ? null
+                                  : () async {
+                                      final digits = phone.replaceAll(
+                                          RegExp(r'[^0-9+]'), '');
+                                      final uri = Uri(
+                                          scheme: 'tel', path: digits);
+                                      if (!await launchUrl(uri) && mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(const SnackBar(
+                                                content: Text(
+                                                    'No se pudo abrir el teléfono')));
+                                      }
+                                    },
+                              icon: const Icon(Icons.phone_outlined),
+                              label: Text(phone.isEmpty ? 'Sin teléfono' : 'Llamar'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _mostrarDetalleGuardiaLegacy(Map<String, dynamic> guardia) {
+    showModalBottomSheet<void>(
       context: context,
       barrierColor: Colors.black54,
       builder: (context) => SafeArea(
@@ -1088,25 +972,25 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
   );
 
   void _verInstalacionAsignada(Map<String, dynamic> guardia) {
-    final buscada = _normalizarTexto('${guardia['instalacion']}');
-    final palabras = buscada.split(' ').where((p) => p.length > 3).toList();
-    Map<String, dynamic>? instalacion;
-    var mejorPuntaje = 0;
-    for (final candidata in _instalaciones) {
-      final texto = _normalizarTexto(
-        '${candidata['nombre']} ${candidata['comuna']}',
+    final instalacion = buscarAsignada(guardia, _instalaciones);
+    if (instalacion == null) {
+      showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Instalación no disponible'),
+          content: const Text(
+            'No hay una coincidencia única con coordenadas. Revisa la asignación.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('Cerrar'),
+            ),
+          ],
+        ),
       );
-      final puntaje =
-          palabras.where(texto.contains).length +
-          (buscada.contains(_normalizarTexto('${candidata['comuna']}'))
-              ? 3
-              : 0);
-      if (puntaje > mejorPuntaje) {
-        mejorPuntaje = puntaje;
-        instalacion = candidata;
-      }
+      return;
     }
-    if (instalacion == null || mejorPuntaje < 3) return;
     Navigator.pop(context);
     setState(() {
       _viendoInstalacionAsignada = true;
@@ -1441,6 +1325,10 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 26, 20, 28),
           children: [
+            Align(
+              alignment: Alignment.centerRight,
+              child: Image.asset('Logo.png', width: 72, height: 42, fit: BoxFit.contain),
+            ),
             const Text(
               'Administración',
               style: TextStyle(
@@ -1460,7 +1348,8 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                 Expanded(
                   child: _adminStat(
                     'Guardias',
-                    (_totalGuardias == 0 ? _guardias.length : _totalGuardias).toString(),
+                    (_totalGuardias == 0 ? _guardias.length : _totalGuardias)
+                        .toString(),
                     Icons.people_outline,
                   ),
                 ),
@@ -1468,7 +1357,10 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                 Expanded(
                   child: _adminStat(
                     'Instalaciones',
-                    (_totalInstalaciones == 0 ? _instalaciones.length : _totalInstalaciones).toString(),
+                    (_totalInstalaciones == 0
+                            ? _instalaciones.length
+                            : _totalInstalaciones)
+                        .toString(),
                     Icons.business_outlined,
                   ),
                 ),
@@ -1485,42 +1377,175 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               'Guardias',
               'Importar y revisar colaboradores',
               'Disponible',
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      const GestionRegistrosScreen(entidad: 'guardias'),
-                ),
-              ),
+              onTap: () =>
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => GestionRegistrosScreen(
+                        instalaciones: _instalaciones,
+                        capaMapa: _capaMapa,
+                        entidad: 'guardias',
+                      ),
+                    ),
+                  ).then((_) {
+                    if (mounted) _cargarDatosGeograficos();
+                  }),
             ),
             _adminCard(
               Icons.business_outlined,
               'Instalaciones',
               'Ubicaciones, códigos y asignaciones',
               'Disponible',
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      const GestionRegistrosScreen(entidad: 'instalaciones'),
-                ),
-              ),
+              onTap: () =>
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => GestionRegistrosScreen(
+                        instalaciones: _instalaciones,
+                        capaMapa: _capaMapa,
+                        entidad: 'instalaciones',
+                      ),
+                    ),
+                  ).then((_) {
+                    if (mounted) _cargarDatosGeograficos();
+                  }),
             ),
             _adminCard(
               Icons.upload_file_outlined,
               'Importar datos',
               'Carga masiva desde Excel',
-              'Próximamente',
+              onTap: _mostrarSelectorImportacion,
+              'Disponible',
             ),
             const SizedBox(height: 18),
             const Divider(height: 1),
+            const SizedBox(height: 18),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFE4E4E8)),
+              ),
+              child: Row(
+                children: [
+                  const CircleAvatar(
+                    radius: 18,
+                    backgroundColor: Color(0xFFEDE7F6),
+                    child: Icon(Icons.person_outline, color: Color(0xFF5D43A8)),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Sesión iniciada', style: TextStyle(fontSize: 12, color: Color(0xFF77777F))),
+                        Text(
+                          (widget.signedInAs?.isNotEmpty ?? false) ? widget.signedInAs! : 'Cuenta Microsoft',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
             ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.logout, color: Color(0xFF55555D)),
-              title: const Text('Cerrar sesión'),
-              onTap: widget.onLogout,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              leading: const Icon(Icons.logout, color: Color(0xFFC62828)),
+              title: const Text(
+                'Cerrar sesión',
+                style: TextStyle(
+                  color: Color(0xFFC62828),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              onTap: _confirmLogout,
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Cerrar sesión'),
+        content: const Text(
+          'Se cerrará la sesión de esta aplicación en este dispositivo. '
+          'Tu cuenta Microsoft no se eliminará ni se cerrará en otras aplicaciones.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Color(0xFFC62828)),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Cerrar sesión'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) widget.onLogout?.call();
+  }
+
+  void _mostrarSelectorImportacion() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (c) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Importar datos',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Selecciona el tipo de plantilla que quieres descargar o cargar.',
+                style: TextStyle(color: Color(0xFF77777F)),
+              ),
+              const SizedBox(height: 18),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const CircleAvatar(child: Icon(Icons.people_outline)),
+                title: const Text('Guardias'),
+                subtitle: const Text('RUT, nombre, contacto y asignación'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.pop(c);
+                  _mostrarPlantilla('Guardias', const []);
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const CircleAvatar(
+                  child: Icon(Icons.business_outlined),
+                ),
+                title: const Text('Instalaciones'),
+                subtitle: const Text('Código, nombre, dirección y cliente'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.pop(c);
+                  _mostrarPlantilla('Instalaciones', const []);
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1548,8 +1573,8 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               const SizedBox(height: 6),
               Text(
                 tipo == 'Guardias'
-                    ? 'Usa esta plantilla para agregar guardias nuevos o actualizar sus datos.'
-                    : 'Usa esta plantilla para agregar instalaciones nuevas o actualizar sus datos.',
+                    ? 'Elige la comuna en E y el código en H para completar la región y la instalación. Sin código, elige el nombre en I. Para filtrar, usa la pestaña Buscador (B2).'
+                    : 'Elige la comuna en D para completar la región. Para filtrar, usa la pestaña Buscador (B2).',
                 style: const TextStyle(color: Color(0xFF77777F)),
               ),
               const SizedBox(height: 16),
@@ -1598,7 +1623,10 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: () => _seleccionarYPrevisualizar(tipo),
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    _seleccionarYPrevisualizar(tipo);
+                  },
                   icon: const Icon(Icons.upload_file_outlined),
                   label: const Text('Importar archivo'),
                 ),
@@ -1628,77 +1656,301 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
       http.MultipartFile.fromBytes('archivo', file.bytes!, filename: file.name),
     );
     if (!mounted) return;
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
-    );
+    var confirming = false;
     try {
       final response = await request.send();
       final body = await response.stream.bytesToString();
       if (!mounted) return;
-      Navigator.pop(context);
-      if (response.statusCode != 200)
-        throw Exception('No se pudo analizar el archivo');
+      if (response.statusCode != 200) throw Exception();
       final data = jsonDecode(body) as Map<String, dynamic>;
-      showModalBottomSheet<void>(
+      var filtroPreview = 'todos';
+      final selecciones = <String, String>{};
+      final opciones = List<String>.from(data['opciones'] ?? []);
+      final grupos = (data['filas'] as List)
+          .map((f) => f['grupo'])
+          .whereType<String>()
+          .toSet();
+      final accepted = await showDialog<bool>(
         context: context,
-        builder: (_) => Padding(
-          padding: const EdgeInsets.all(24),
-          child: Wrap(
-            runSpacing: 12,
-            children: [
-              Text(
-                'Vista previa: ${file.name}',
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
+        barrierDismissible: false,
+        builder: (_) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) => Dialog(
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 20,
+              vertical: 32,
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 12,
+                  children: [
+                    Text(
+                      'Vista previa: ${file.name}',
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final estado in [
+                          'todos',
+                          'nuevo',
+                          'actualizado',
+                          'duplicado',
+                          'error',
+                        ])
+                          ChoiceChip(
+                            label: Text(
+                              '${estado == 'todos' ? 'Todos' : estado} (${estado == 'todos'
+                                  ? data['total']
+                                  : estado == 'error'
+                                  ? data['errores']
+                                  : data['${estado}s'] ?? 0})',
+                            ),
+                            selected: filtroPreview == estado,
+                            onSelected: (_) =>
+                                setDialogState(() => filtroPreview = estado),
+                          ),
+                      ],
+                    ),
+                    if (grupos.isNotEmpty)
+                      Text(
+                        opciones.isEmpty
+                            ? 'No hay instalaciones activas con coordenadas.'
+                            : 'Instalaciones por elegir: ${grupos.length - selecciones.length}. Toca la fila para elegir. Los nombres repetidos se completan juntos en este Excel.',
+                      ),
+                    SizedBox(
+                      height: 240,
+                      child: ListView(
+                        children: [
+                          for (final fila
+                              in ((data['filas'] as List?) ?? []).where(
+                                (f) =>
+                                    filtroPreview == 'todos' ||
+                                    f['estado'] == filtroPreview,
+                              ))
+                            ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              trailing: fila['grupo'] == null
+                                  ? null
+                                  : Icon(
+                                      selecciones.containsKey(fila['grupo'])
+                                          ? Icons.check_circle_outline
+                                          : Icons.edit_location_alt_outlined,
+                                    ),
+                              onTap: fila['grupo'] == null
+                                  ? null
+                                  : () async {
+                                      var query = '';
+                                      final selected = await showDialog<String>(
+                                        context: dialogContext,
+                                        builder: (c) => StatefulBuilder(
+                                          builder: (c, refresh) {
+                                            final items = opciones
+                                                .where(
+                                                  (s) => normal(query)
+                                                      .split(' ')
+                                                      .every(
+                                                        normal(s).contains,
+                                                      ),
+                                                )
+                                                .toList();
+                                            return Dialog(
+                                              insetPadding:
+                                                  const EdgeInsets.all(16),
+                                              backgroundColor: Colors.white,
+                                              child: SizedBox(
+                                                width: 540,
+                                                height: 510,
+                                                child: Column(
+                                                  children: [
+                                                    ListTile(
+                                                      title: const Text(
+                                                        'Elegir instalación',
+                                                      ),
+                                                      trailing: IconButton(
+                                                        icon: const Icon(
+                                                          Icons.close,
+                                                        ),
+                                                        onPressed: () =>
+                                                            Navigator.pop(c),
+                                                      ),
+                                                    ),
+                                                    Padding(
+                                                      padding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 16,
+                                                          ),
+                                                      child: TextField(
+                                                        decoration:
+                                                            const InputDecoration(
+                                                              hintText:
+                                                                  'Nombre, comuna o código',
+                                                              prefixIcon: Icon(
+                                                                Icons.search,
+                                                              ),
+                                                            ),
+                                                        onChanged: (v) =>
+                                                            refresh(
+                                                              () => query = v,
+                                                            ),
+                                                      ),
+                                                    ),
+                                                    Expanded(
+                                                      child: ListView.builder(
+                                                        itemCount: items.length,
+                                                        itemBuilder: (_, i) =>
+                                                            ListTile(
+                                                              title: Text(
+                                                                items[i]
+                                                                    .split(
+                                                                      ' · ',
+                                                                    )
+                                                                    .first,
+                                                              ),
+                                                              subtitle: Text(
+                                                                items[i]
+                                                                    .split(
+                                                                      ' · ',
+                                                                    )
+                                                                    .skip(1)
+                                                                    .join(
+                                                                      ' · ',
+                                                                    ),
+                                                              ),
+                                                              onTap: () =>
+                                                                  Navigator.pop(
+                                                                    c,
+                                                                    items[i],
+                                                                  ),
+                                                            ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                        ),
+                                      );
+                                      if (selected != null &&
+                                          dialogContext.mounted)
+                                        setDialogState(
+                                          () => selecciones[fila['grupo']] =
+                                              selected,
+                                        );
+                                    },
+                              leading: CircleAvatar(
+                                radius: 15,
+                                child: Text('${fila['fila']}'),
+                              ),
+                              title: Text(
+                                '${fila['nombre'] ?? 'Sin nombre'}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'RUT: ${fila['identificador'] ?? 'S/N'}\n'
+                                'Instalación: ${selecciones[fila['grupo']] ?? fila['instalacion'] ?? 'No indicada'}\n'
+                                'Estado: ${fila['estado'] ?? ''}',
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const Text(
+                      'Confirma solo después de revisar estos resultados.',
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Cancelar'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed:
+                                (data['errores'] ?? 0) > 0 ||
+                                    data['total'] == 0 ||
+                                    selecciones.length != grupos.length
+                                ? null
+                                : () => Navigator.pop(dialogContext, true),
+                            child: const Text('Confirmar importación'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-              Text(
-                'Total: ${data['total']}   Nuevos: ${data['nuevos']}   Actualizados: ${data['actualizados']}   Duplicados: ${data['duplicados']}   Errores: ${data['errores']}',
-              ),
-              const Text('Confirma solo después de revisar estos resultados.'),
-              FilledButton(
-                onPressed: (data['errores'] ?? 0) > 0
-                    ? null
-                    : () async {
-                        Navigator.pop(context);
-                        final r = await http.post(
-                          Uri.parse(
-                            '$_localApiBase/api/importaciones/confirmar/${data['token']}',
-                          ),
-                        );
-                        if (!mounted) return;
-                        final result =
-                            jsonDecode(r.body) as Map<String, dynamic>;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              r.statusCode == 200
-                                  ? 'Importación completada: ${result['nuevos']} nuevos, ${result['actualizados']} actualizados.'
-                                  : 'No se pudo confirmar la importación',
-                            ),
-                          ),
-                        );
-                      },
-                child: const Text('Confirmar importación'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancelar'),
-              ),
-            ],
+            ),
           ),
         ),
       );
-    } catch (error) {
-      if (mounted) {
-        Navigator.pop(context);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error al analizar: $error')));
+      if (accepted != true || !mounted) return;
+      confirming = true;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.clearSnackBars();
+      final progress = messenger.showSnackBar(
+        const SnackBar(
+          duration: Duration(minutes: 2),
+          content: Text('Guardando registros y comprobando coordenadas…'),
+        ),
+      );
+      try {
+        final r = await http
+            .post(
+              Uri.parse(
+                '$_localApiBase/api/importaciones/confirmar/${data['token']}',
+              ),
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({'selecciones': selecciones}),
+            )
+            .timeout(const Duration(minutes: 2));
+        final result = jsonDecode(r.body);
+        if (r.statusCode != 200 || result['ok'] != true) throw Exception();
+        final pending = result['geocodificacion']?['pendientes'];
+        if (!mounted) return;
+        await _cargarDatosGeograficos();
+        if (!mounted) return;
+        messenger.showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 7),
+            content: Text(
+              'Importación completada. Nuevos: ${result['nuevos']}. Actualizados: ${result['actualizados']}. '
+              '${pending == 0 ? "Coordenadas completas." : "Coordenadas pendientes: ${pending ?? 'sin verificar'}."}',
+            ),
+          ),
+        );
+      } finally {
+        if (mounted) progress.close();
       }
+    } catch (_) {
+      if (!mounted) return;
+      if (confirming) await _cargarDatosGeograficos();
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              confirming
+                  ? 'No se pudo confirmar el resultado. Revisa los registros antes de repetir la carga.'
+                  : 'No se pudo analizar el Excel.',
+            ),
+          ),
+        );
     }
   }
 
@@ -1761,9 +2013,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
 
   @override
   Widget build(BuildContext context) {
-    final mapIdActual = _mapasDisponibles[_nombreEstiloActual]!;
-    final urlTilesActual = _construirUrlTiles(mapIdActual);
-
+    final _guardiasCercanos = _calcularCercanos();
     return Scaffold(
       bottomNavigationBar: NavigationBarTheme(
         data: NavigationBarThemeData(
@@ -1840,26 +2090,15 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                     },
                   ),
                   children: [
-                    TileLayer(
-                      key: ValueKey(urlTilesActual),
-                      urlTemplate: urlTilesActual,
-                      tileSize: 256,
-                      // Evita descargar el doble de teselas en teléfonos de alta densidad.
-                      retinaMode: false,
-                      userAgentPackageName: 'com.disponibilidad.guardias',
-                    ),
+                    _capaMapa(),
                     MarkerClusterLayerWidget(
+                      key: ObjectKey(_mapFilters),
                       options: MarkerClusterLayerOptions(
                         maxClusterRadius: 55,
                         size: const Size(44, 44),
                         maxZoom: 16,
                         markers: [
-                          for (final instalacion
-                              in (_filtroZona.isEmpty &&
-                                      _filtroComuna.isEmpty &&
-                                      _filtroClienteTipo.isEmpty
-                                  ? _instalaciones
-                                  : _instalacionesFiltradas))
+                          for (final instalacion in _instalacionesFiltradas)
                             Marker(
                               point: LatLng(
                                 (instalacion['lat'] as num).toDouble(),
@@ -1942,7 +2181,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                     ),
                     MarkerLayer(
                       markers: [
-                        for (final guardia in _guardiasCercanos.take(45))
+                        for (final guardia in _guardiasCercanos)
                           _crearMarcadorGuardia(
                             punto: LatLng(
                               (guardia['lat'] as num).toDouble(),
@@ -2158,10 +2397,7 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                                     icon: Icon(
                                       Icons.tune,
                                       size: 20,
-                                      color:
-                                          (_filtroZona.isNotEmpty ||
-                                              _filtroComuna.isNotEmpty ||
-                                              _filtroClienteTipo.isNotEmpty)
+                                      color: _mapFilters.isNotEmpty
                                           ? Colors.blue
                                           : Colors.black87,
                                     ),
@@ -2223,6 +2459,27 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                                       ),
                                     ],
                                   ),
+                                ),
+                              if (_mapFilters.isNotEmpty)
+                                Row(
+                                  children: [
+                                    const SizedBox(width: 16),
+                                    Expanded(
+                                      child: Text(
+                                        'Filtros activos (${_instalacionesFiltradas.length}) · ${resumen(_mapFilters)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Limpiar filtros',
+                                      onPressed: () => _aplicarMapa({}),
+                                      icon: const Icon(Icons.close, size: 18),
+                                    ),
+                                  ],
                                 ),
                               if (_resultadosInstalaciones.isNotEmpty) ...[
                                 const Divider(height: 1),
@@ -2342,6 +2599,13 @@ class _PrototipoMapaScreenState extends State<PrototipoMapaScreen>
                         ),
                       ],
                     ),
+                  ),
+                ),
+                Positioned(
+                  top: 78,
+                  left: 24,
+                  child: IgnorePointer(
+                    child: Image.asset('Logo.png', width: 92, height: 46, fit: BoxFit.contain),
                   ),
                 ),
                 if (_viendoInstalacionAsignada && _instalacionVista != null)

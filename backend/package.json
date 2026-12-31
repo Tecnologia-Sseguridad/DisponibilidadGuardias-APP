@@ -2,6 +2,16 @@
   "name": "disponibilidad-guardias-api",
   "private": true,
   "type": "module",
-  "scripts": { "dev": "node --watch src/server.js", "start": "node src/server.js" },
-  "dependencies": { "cors": "^2.8.5", "express": "^4.21.2", "multer": "^1.4.5-lts.1", "better-sqlite3": "^11.7.0", "xlsx": "^0.18.5" }
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0",
+    "cors": "^2.8.5",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "xlsx": "^0.18.5"
+  }
 }

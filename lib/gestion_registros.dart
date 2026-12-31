@@ -1,11 +1,56 @@
 import 'dart:convert';
+import 'filtros.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+
+Map<String, dynamic>? buscarAsignada(
+  Map guardia,
+  List<Map<String, dynamic>> catalogo,
+) {
+  String normal(Object? v) {
+    var s = (v ?? '').toString().trim().toLowerCase().replaceAll(
+      RegExp(r'\s+'),
+      ' ',
+    );
+    for (final pair in ['áa', 'ée', 'íi', 'óo', 'úu']) {
+      s = s.replaceAll(pair[0], pair[1]);
+    }
+    return s;
+  }
+
+  if (guardia.containsKey('instalacion_id')) {
+    final id = guardia['instalacion_id'];
+    return id == null ? null : catalogo.where((i) => i['id'] == id).firstOrNull;
+  }
+  final codigo = normal(guardia['codigo_instalacion']);
+  final nombre = normal(
+    guardia['instalacion_asignada'] ?? guardia['instalacion'],
+  );
+  final porCodigo = !['', 's/n', 'sn', 'sin codigo', '-'].contains(codigo);
+  if (!porCodigo && nombre.isEmpty) return null;
+  final matches = catalogo
+      .where(
+        (i) => porCodigo
+            ? normal(i['codigo_instalacion'] ?? i['codigo']) == codigo
+            : normal(i['nombre']) == nombre,
+      )
+      .toList();
+  return matches.length == 1 ? matches.single : null;
+}
 
 class GestionRegistrosScreen extends StatefulWidget {
   final String entidad;
-  const GestionRegistrosScreen({super.key, required this.entidad});
+  final List<Map<String, dynamic>> instalaciones;
+  final Widget Function() capaMapa;
+  const GestionRegistrosScreen({
+    super.key,
+    required this.entidad,
+    required this.instalaciones,
+    required this.capaMapa,
+  });
   @override
   State<GestionRegistrosScreen> createState() => _GestionRegistrosScreenState();
 }
@@ -16,7 +61,7 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
   List<dynamic> allRows = [];
   bool loading = true;
   String estado = 'Activo';
-  String activeFilterSummary = '';
+  Filtros aplicados = {};
   String get endpoint {
     final host = kIsWeb
         ? 'localhost'
@@ -35,12 +80,11 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
   }
 
   String _telefono(String value) {
-    final s = value.replaceAll(RegExp(r'[^0-9+]'), '');
-    if (s.startsWith('+56')) return s;
-    final n = s.replaceFirst(RegExp(r'^0+'), '');
-    return n.length == 9
-        ? '+56 ${n.substring(0, 1)} ${n.substring(1, 5)} ${n.substring(5)}'
-        : n;
+    final clean = value.trim().replaceFirst(RegExp(r'[.,]0+$'), '');
+    final digits = clean.replaceAll(RegExp(r'[\s()+-]'), '');
+    final match = RegExp(r'^(?:56)?(\d)(\d{4})(\d{4})$').firstMatch(digits);
+    if (match == null) return clean;
+    return '+56 ${match[1]} ${match[2]} ${match[3]}';
   }
 
   @override
@@ -52,394 +96,51 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
   Future<void> _load() async {
     setState(() => loading = true);
     try {
-      final r = await http.get(
-        Uri.parse(
-          '$endpoint?q=${Uri.encodeQueryComponent(search.text)}&estado=$estado',
-        ),
-      );
+      final r = await http.get(Uri.parse('$endpoint?estado=$estado'));
       final data = jsonDecode(r.body) as Map<String, dynamic>;
-      if (mounted)
+      if (mounted) {
         setState(() {
-          allRows = (data['resultados'] as List?) ?? [];
-          rows = allRows;
+          allRows = data['resultados'] as List;
+          _refiltrar();
           loading = false;
         });
+      }
     } catch (_) {
       if (mounted) setState(() => loading = false);
     }
   }
 
-  Future<void> _filters() async {
-    final comuna = TextEditingController();
-    final zona = TextEditingController();
-    final instalacion = TextEditingController();
-    await showGeneralDialog(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Filtros',
-      transitionDuration: const Duration(milliseconds: 260),
-      pageBuilder: (c, a, b) => Align(
-        alignment: Alignment.centerRight,
-        child: Material(
-          color: Colors.white,
-          borderRadius: const BorderRadius.horizontal(
-            left: Radius.circular(24),
-          ),
-          child: SizedBox(
-            width: MediaQuery.of(c).size.width.clamp(300, 390),
-            height: double.infinity,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                18,
-                20,
-                MediaQuery.of(c).viewInsets.bottom + 20,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Filtrar registros',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: zona,
-                    decoration: const InputDecoration(
-                      labelText: 'Región o zona',
-                      prefixIcon: Icon(Icons.map_outlined),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: comuna,
-                    decoration: const InputDecoration(
-                      labelText: 'Comuna',
-                      prefixIcon: Icon(Icons.location_city_outlined),
-                    ),
-                  ),
-                  if (guards) ...[
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: instalacion,
-                      decoration: const InputDecoration(
-                        labelText: 'Instalación asignada',
-                        prefixIcon: Icon(Icons.business_outlined),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 14),
-                  Text(
-                    'Sugerencias rápidas',
-                    style: Theme.of(c).textTheme.labelLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children:
-                        (allRows
-                                .map((r) => '${r['comuna'] ?? ''}')
-                                .where((v) => v.trim().isNotEmpty)
-                                .toSet()
-                                .take(8))
-                            .map(
-                              (v) => FilterChip(
-                                avatar: const Icon(
-                                  Icons.check_box_outline_blank,
-                                  size: 16,
-                                ),
-                                label: Text(v),
-                                selected: comuna.text == v,
-                                onSelected: (_) {
-                                  comuna.text = v;
-                                },
-                              ),
-                            )
-                            .toList(),
-                  ),
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: () {
-                        final z = zona.text.toLowerCase(),
-                            co = comuna.text.toLowerCase(),
-                            ins = instalacion.text.toLowerCase();
-                        setState(() {
-                          rows = allRows
-                              .where(
-                                (r) =>
-                                    ('${r['region'] ?? ''}'
-                                        .toLowerCase()
-                                        .contains(z)) &&
-                                    ('${r['comuna'] ?? ''}'
-                                        .toLowerCase()
-                                        .contains(co)) &&
-                                    (!guards ||
-                                        '${r['instalacion_asignada'] ?? ''}'
-                                            .toLowerCase()
-                                            .contains(ins)),
-                              )
-                              .toList();
-                        });
-                        Navigator.pop(c);
-                      },
-                      child: const Text('Aplicar filtros'),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      setState(() => rows = allRows);
-                      Navigator.pop(c);
-                    },
-                    child: const Text('Limpiar filtros'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-      transitionBuilder: (c, anim, _, child) => SlideTransition(
-        position: Tween(
-          begin: const Offset(1, 0),
-          end: Offset.zero,
-        ).animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
-        child: child,
-      ),
-    );
+  void _refiltrar() {
+    final q = normal(search.text);
+    rows = allRows
+        .where(
+          (r) =>
+              coincide(r, aplicados) &&
+              [
+                guards ? 'nombre_completo' : 'nombre',
+                'rut',
+                'codigo_instalacion',
+                'comuna',
+                'direccion',
+                'instalacion_asignada',
+                'alias',
+              ].any((k) => normal('${r[k] ?? ''}').contains(q)),
+        )
+        .toList();
   }
 
   Future<void> _filtersProfessional() async {
-    final selected = <String, Set<String>>{
-      'region': {},
-      'comuna': {},
-      'instalacion_asignada': {},
-    };
-    Future<void> pick(String key, String title) async {
-      final values =
-          allRows
-              .map((r) => '${r[key] ?? ''}'.trim())
-              .where((v) => v.isNotEmpty)
-              .toSet()
-              .toList()
-            ..sort();
-      final chosen = <String>{...selected[key]!};
-      final query = TextEditingController();
-      await showGeneralDialog(
-        context: context,
-        barrierDismissible: true,
-        barrierLabel: title,
-        pageBuilder: (c, a, b) => Align(
-          alignment: Alignment.centerRight,
-          child: SafeArea(
-            child: Material(
-              color: Colors.white,
-              child: SizedBox(
-                width: MediaQuery.of(c).size.width.clamp(310, 400),
-                height: double.infinity,
-                child: StatefulBuilder(
-                  builder: (c, set) => Align(
-                    alignment: Alignment.topCenter,
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 28),
-                      child: AlertDialog(
-                        alignment: Alignment.topCenter,
-                        insetPadding: EdgeInsets.zero,
-                        elevation: 0,
-                        backgroundColor: Colors.white,
-                        title: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(title),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${values.length} opciones · ${chosen.length} seleccionadas',
-                              style: Theme.of(c).textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                        contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-                        content: SizedBox(
-                          width: 360,
-                          height: MediaQuery.of(c).size.height - 180,
-                          child: Column(
-                            children: [
-                              TextField(
-                                controller: query,
-                                onChanged: (_) => set(() {}),
-                                decoration: InputDecoration(
-                                  hintText: 'Buscar opciones…',
-                                  prefixIcon: const Icon(Icons.search),
-                                  isDense: true,
-                                  filled: true,
-                                  fillColor: const Color(0xFFF5F3F7),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                    borderSide: BorderSide.none,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Expanded(
-                                child: ListView(
-                                  children: values
-                                      .where(
-                                        (v) => v.toLowerCase().contains(
-                                          query.text.toLowerCase(),
-                                        ),
-                                      )
-                                      .map(
-                                        (v) => CheckboxListTile(
-                                          value: chosen.contains(v),
-                                          title: Text(v),
-                                          secondary: CircleAvatar(
-                                            radius: 16,
-                                            backgroundColor: const Color(
-                                              0xFFF1EFF4,
-                                            ),
-                                            child: Text(
-                                              '${allRows.where((r) => '${r[key] ?? ''}'.trim() == v).length}',
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                              ),
-                                            ),
-                                          ),
-                                          onChanged: (x) {
-                                            set(() {
-                                              if (x == true) {
-                                                chosen.add(v);
-                                              } else {
-                                                chosen.remove(v);
-                                              }
-                                            });
-                                          },
-                                        ),
-                                      )
-                                      .toList(),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(c),
-                            child: const Text('Volver'),
-                          ),
-                          FilledButton(
-                            onPressed: () {
-                              selected[key] = chosen;
-                              Navigator.pop(c);
-                            },
-                            child: const Text('Aplicar'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    StateSetter? panelRefresh;
-    await showGeneralDialog(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Filtros',
-      pageBuilder: (c, a, b) => Align(
-        alignment: Alignment.centerRight,
-        child: Material(
-          color: Colors.white,
-          child: SizedBox(
-            width: 360,
-            height: double.infinity,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 45, 20, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Filtros',
-                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 24),
-                  for (final x in [
-                    ['region', 'Región o zona', Icons.map_outlined],
-                    ['comuna', 'Comuna', Icons.location_city_outlined],
-                    if (guards)
-                      [
-                        'instalacion_asignada',
-                        'Instalación asignada',
-                        Icons.business_outlined,
-                      ],
-                  ])
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(x[2] as IconData),
-                      title: Text(x[1] as String),
-                      subtitle: Text(
-                        selected[x[0] as String]!.isEmpty
-                            ? 'Seleccionar opciones'
-                            : '${selected[x[0] as String]!.length} seleccionadas',
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () async {
-                        await pick(x[0] as String, x[1] as String);
-                        panelRefresh?.call(() {});
-                      },
-                    ),
-                  const Spacer(),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: () {
-                        setState(
-                          () => rows = allRows
-                              .where(
-                                (r) => selected.entries.every(
-                                  (e) =>
-                                      e.value.isEmpty ||
-                                      e.value.contains(
-                                        '${r[e.key] ?? ''}'.trim(),
-                                      ),
-                                ),
-                              )
-                              .toList(),
-                        );
-                        activeFilterSummary = selected.entries
-                            .where((e) => e.value.isNotEmpty)
-                            .map((e) => '${e.value.length} ${e.key}')
-                            .join(' · ');
-                        setState(() {});
-                        Navigator.pop(c);
-                      },
-                      child: const Text('Aplicar filtros'),
-                    ),
-                  ),
-                  SizedBox(
-                    width: double.infinity,
-                    child: TextButton(
-                      onPressed: () {
-                        setState(() => rows = allRows);
-                        Navigator.pop(c);
-                      },
-                      child: const Text('Limpiar filtros'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+    final result = await abrirPanel(
+      context,
+      allRows,
+      aplicados,
+      guardias: guards,
     );
+    if (mounted && result != null)
+      setState(() {
+        aplicados = result;
+        _refiltrar();
+      });
   }
 
   Future<void> _deactivate(Map item) async {
@@ -467,9 +168,54 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
     _load();
   }
 
+  Future<void> _deletePermanently(Map item) async {
+    final ok =
+        await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Eliminar definitivamente'),
+            content: const Text(
+              'Esta acción elimina el registro de la base de datos y no se puede deshacer.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Eliminar'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!ok) return;
+    final response = await http.delete(
+      Uri.parse('$endpoint/${item['id']}/permanente'),
+    );
+    if (!mounted) return;
+    if (response.statusCode == 200) {
+      Navigator.pop(context);
+      _load();
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          response.statusCode == 200
+              ? 'Registro eliminado'
+              : 'No se pudo eliminar',
+        ),
+      ),
+    );
+  }
+
   Future<void> _edit(Map item) async {
     final address = TextEditingController(text: '${item['direccion'] ?? ''}');
     final comuna = TextEditingController(text: '${item['comuna'] ?? ''}');
+    final instalacion = TextEditingController(
+      text: '${item['instalacion_asignada'] ?? ''}',
+    );
     final saved =
         await showDialog<bool>(
           context: context,
@@ -486,6 +232,13 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
                   controller: comuna,
                   decoration: const InputDecoration(labelText: 'Comuna'),
                 ),
+                if (guards)
+                  TextField(
+                    controller: instalacion,
+                    decoration: const InputDecoration(
+                      labelText: 'Instalación asignada',
+                    ),
+                  ),
               ],
             ),
             actions: [
@@ -508,7 +261,16 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
     await http.patch(
       Uri.parse('$endpoint/${item['id']}'),
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'direccion': address.text, 'comuna': comuna.text}),
+      body: jsonEncode({
+        'direccion': address.text,
+        'comuna': comuna.text,
+        if (guards &&
+            instalacion.text.trim() !=
+                (item['instalacion_asignada'] ?? '')) ...{
+          'instalacion_asignada': instalacion.text.trim(),
+          'codigo_instalacion': null,
+        },
+      }),
     );
     _load();
   }
@@ -538,12 +300,19 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      isDismissible: true,
+      enableDrag: true,
       backgroundColor: Colors.transparent,
       builder: (c) => DraggableScrollableSheet(
-        initialChildSize: .45,
-        maxChildSize: .72,
+        initialChildSize: .62,
+        maxChildSize: .92,
         builder: (_, controller) => Container(
-          padding: const EdgeInsets.fromLTRB(22, 12, 22, 20),
+          padding: EdgeInsets.fromLTRB(
+            22,
+            12,
+            22,
+            MediaQuery.of(context).viewPadding.bottom + 24,
+          ),
           decoration: const BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
@@ -588,11 +357,32 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
                             ),
                           ),
                           Expanded(
-                            child: Text(
-                              '${e.value}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w500,
-                              ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${e.value}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                                if ((e.key == 'Dirección' ||
+                                        e.key.contains('Instalación')) &&
+                                    '${e.value}'.trim().toLowerCase() !=
+                                        'no registrada')
+                                  IconButton(
+                                    tooltip: 'Ver en mapa',
+                                    onPressed: () => _openRecordMap(
+                                      item,
+                                      asignada: e.key == 'Instalación asignada',
+                                    ),
+                                    icon: const Icon(
+                                      Icons.map_outlined,
+                                      size: 20,
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         ],
@@ -624,6 +414,104 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.pop(c);
+                  _deletePermanently(item);
+                },
+                icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                label: const Text(
+                  'Eliminar definitivamente',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openRecordMap(Map item, {required bool asignada}) {
+    final destino = asignada
+        ? buscarAsignada(item, widget.instalaciones)
+        : item;
+    final lat = double.tryParse('${destino?['latitud'] ?? destino?['lat']}');
+    final lng = double.tryParse('${destino?['longitud'] ?? destino?['lng']}');
+    if (lat == null || lng == null) {
+      showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Ubicación no disponible'),
+          content: Text(
+            destino == null
+                ? 'No se pudo identificar una instalación única para “${item['instalacion_asignada']}”. Revisa el nombre o código asignado.'
+                : 'Faltan coordenadas para esta ubicación.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('Cerrar'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    final point = LatLng(lat.toDouble(), lng.toDouble());
+    final title = guards ? '${item['nombre_completo']}' : '${item['nombre']}';
+    showDialog(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => Dialog.fullscreen(
+        child: SafeArea(
+          child: Stack(
+            children: [
+              FlutterMap(
+                options: MapOptions(initialCenter: point, initialZoom: 15),
+                children: [
+                  widget.capaMapa(),
+                  MarkerLayer(
+                    markers: [
+                      Marker(
+                        point: point,
+                        width: 48,
+                        height: 48,
+                        child: const Icon(
+                          Icons.location_on,
+                          size: 44,
+                          color: Colors.deepPurple,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              Positioned(
+                top: 14,
+                left: 14,
+                right: 14,
+                child: Card(
+                  child: ListTile(
+                    title: Text(
+                      title,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      asignada
+                          ? 'Instalación · ${destino?['nombre']}'
+                          : guards
+                          ? 'Dirección del guardia'
+                          : 'Instalación seleccionada',
+                    ),
+                    trailing: IconButton(
+                      onPressed: () => Navigator.pop(dialogContext),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -642,7 +530,7 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
           padding: const EdgeInsets.all(16),
           child: TextField(
             controller: search,
-            onChanged: (_) => _load(),
+            onChanged: (_) => setState(_refiltrar),
             decoration: InputDecoration(
               hintText: guards
                   ? 'Buscar nombre o RUT'
@@ -658,21 +546,21 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('${rows.length} registros'),
-                  if (activeFilterSummary.isNotEmpty)
-                    Text(
-                      'Filtros: $activeFilterSummary',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.deepPurple,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${rows.length} registros'),
+                    if (aplicados.isNotEmpty)
+                      Text(
+                        'Filtros: ${resumen(aplicados)}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-              const Spacer(),
               DropdownButton<String>(
                 value: estado,
                 items: const [
@@ -704,7 +592,7 @@ class _GestionRegistrosScreenState extends State<GestionRegistrosScreen> {
               : ListView.separated(
                   padding: const EdgeInsets.all(16),
                   itemCount: rows.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (_, i) {
                     final item = rows[i] as Map;
                     final title = guards
